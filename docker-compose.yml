@@ -1,0 +1,18 @@
+services:
+  market-monitor:
+    build: .
+    container_name: market-monitor
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      - APP_NAME=${APP_NAME:-MarketPulse 跨市场指标监控台}
+      - DATABASE_PATH=/app/data/market_monitor.db
+      - FUNDAMENTALS_PATH=/app/config/ai_fundamentals.json
+      - REFRESH_INTERVAL_MINUTES=${REFRESH_INTERVAL_MINUTES:-60}
+      - ENABLE_LIVE_FETCH=${ENABLE_LIVE_FETCH:-true}
+      - ENABLE_SCHEDULER=${ENABLE_SCHEDULER:-true}
+      - HTTP_TIMEOUT_SECONDS=${HTTP_TIMEOUT_SECONDS:-8}
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config

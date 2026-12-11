@@ -1,0 +1,104 @@
+{
+  "updated_at": "2026-12-11",
+  "notes": "结构化追踪季度/月度基本面及非免费直连信用读数，用户可直接维护更新或通过脚本追加，服务端支持热读取。",
+  "series": {
+    "hyperscaler_capex": {
+      "source": "SEC 10-Q / 财报电话会 (MSFT/GOOGL/AMZN/META)",
+      "guidance_note": "2026全年指引：AMZN ~220B、GOOGL 180-205B、MSFT ~170B、META 135-145B；Q3合计约201.9B (+20% QoQ)，2027指引偏扩张。",
+      "observations": [
+        {"date": "2025-03-31", "value": 78.4, "extra": {"qoq_pct": 11.2, "yoy_pct": 62.5}},
+        {"date": "2025-06-30", "value": 89.2, "extra": {"qoq_pct": 13.8, "yoy_pct": 68.1}},
+        {"date": "2025-09-30", "value": 104.5, "extra": {"qoq_pct": 17.2, "yoy_pct": 74.0}},
+        {"date": "2025-12-31", "value": 124.8, "extra": {"qoq_pct": 19.4, "yoy_pct": 77.3}},
+        {"date": "2026-03-31", "value": 146.2, "extra": {"qoq_pct": 17.1, "yoy_pct": 86.5}},
+        {"date": "2026-06-30", "value": 168.5, "extra": {"qoq_pct": 15.3, "yoy_pct": 88.9}},
+        {"date": "2026-09-30", "value": 201.9, "extra": {"qoq_pct": 19.8, "yoy_pct": 93.2, "guidance": "上调/维持高增"}}
+      ]
+    },
+    "tsmc_rev_yoy": {
+      "source": "台积电月度营收公告 (TSMC Monthly Revenue)",
+      "guidance_note": "先进制程 (3nm/2nm) 与 CoWoS 封装产能持续满载，月度营收同比维持高双位数。",
+      "observations": [
+        {"date": "2025-09-30", "value": 36.4},
+        {"date": "2025-10-31", "value": 34.2},
+        {"date": "2025-11-30", "value": 38.1},
+        {"date": "2025-12-31", "value": 41.5},
+        {"date": "2026-01-31", "value": 35.9},
+        {"date": "2026-02-28", "value": 43.1},
+        {"date": "2026-03-31", "value": 40.6},
+        {"date": "2026-04-30", "value": 44.8},
+        {"date": "2026-05-31", "value": 39.2},
+        {"date": "2026-06-30", "value": 42.7},
+        {"date": "2026-07-31", "value": 45.3},
+        {"date": "2026-08-31", "value": 41.9},
+        {"date": "2026-09-30", "value": 38.6},
+        {"date": "2026-10-31", "value": 36.8},
+        {"date": "2026-11-30", "value": 34.9}
+      ]
+    },
+    "kr_tw_chip_export_yoy": {
+      "source": "韩国关税厅 & 台湾财政部月度/旬度出口统计",
+      "guidance_note": "综合台湾出口同比与韩国半导体出口同比；高基数下后续需重点观察季调环比与芯片单价。",
+      "observations": [
+        {"date": "2025-09-30", "value": 24.5},
+        {"date": "2025-10-31", "value": 28.2},
+        {"date": "2025-11-30", "value": 31.6},
+        {"date": "2025-12-31", "value": 34.0},
+        {"date": "2026-01-31", "value": 29.4},
+        {"date": "2026-02-28", "value": 36.8},
+        {"date": "2026-03-31", "value": 41.2},
+        {"date": "2026-04-30", "value": 45.1},
+        {"date": "2026-05-31", "value": 43.7},
+        {"date": "2026-06-30", "value": 48.2},
+        {"date": "2026-07-31", "value": 51.4},
+        {"date": "2026-08-31", "value": 54.0},
+        {"date": "2026-09-30", "value": 56.3},
+        {"date": "2026-10-31", "value": 58.9, "extra": {"tw_total_yoy": 58.9, "tw_usd_bn": 96.76}},
+        {"date": "2026-11-30", "value": 61.2, "extra": {"tw_total_yoy": 54.8, "kr_chip_note": "韩国11月芯片出口维持高增，需持续复核官方终值"}}
+      ]
+    },
+    "gpu_h100_hourly": {
+      "source": "Silicon Data SDH100RT / 新兴云厂商公开报价中位数",
+      "guidance_note": "低于 $2.0/hr 触发警惕，低于 $1.5/hr 逼近电力+融资盈亏线（GPU抵押贷款资不抵债风险）。",
+      "observations": [
+        {"date": "2025-09-15", "value": 2.95},
+        {"date": "2025-10-15", "value": 2.82},
+        {"date": "2025-11-15", "value": 2.75},
+        {"date": "2025-12-15", "value": 2.88},
+        {"date": "2026-01-15", "value": 3.05},
+        {"date": "2026-02-15", "value": 3.18},
+        {"date": "2026-03-15", "value": 3.30},
+        {"date": "2026-04-15", "value": 3.45},
+        {"date": "2026-05-15", "value": 3.62},
+        {"date": "2026-06-15", "value": 3.74},
+        {"date": "2026-07-15", "value": 3.85},
+        {"date": "2026-08-15", "value": 3.92},
+        {"date": "2026-09-15", "value": 3.80},
+        {"date": "2026-10-15", "value": 3.68},
+        {"date": "2026-11-16", "value": 3.65, "extra": {"range_usd_hr": "2.0 - 4.5", "median_usd_hr": 3.65}},
+        {"date": "2026-12-07", "value": 3.58, "extra": {"range_usd_hr": "2.0 - 4.4", "median_usd_hr": 3.58}}
+      ]
+    },
+    "neocloud_cds_spread": {
+      "source": "Bloomberg / FINRA TRACE 结构化追踪 (CoreWeave 5Y CDS & 无担保债)",
+      "guidance_note": "AI信用链最薄弱环：CoreWeave无担保债收益率约15-16%，5Y CDS一度达1289bp；>1000bp已亮困境债红灯。",
+      "observations": [
+        {"date": "2025-11-15", "value": 420},
+        {"date": "2025-12-15", "value": 445},
+        {"date": "2026-01-15", "value": 470},
+        {"date": "2026-02-15", "value": 510},
+        {"date": "2026-03-15", "value": 545},
+        {"date": "2026-04-15", "value": 590},
+        {"date": "2026-05-15", "value": 640},
+        {"date": "2026-06-15", "value": 710},
+        {"date": "2026-07-15", "value": 785},
+        {"date": "2026-08-15", "value": 860},
+        {"date": "2026-09-15", "value": 940},
+        {"date": "2026-10-15", "value": 1060},
+        {"date": "2026-11-05", "value": 1289, "extra": {"unsecured_yield_pct": 16.1, "status_note": "阶段峰值"}},
+        {"date": "2026-11-16", "value": 1155, "extra": {"unsecured_yield_pct": 15.5, "bond_spread_bp": 960}},
+        {"date": "2026-12-07", "value": 1120, "extra": {"unsecured_yield_pct": 15.2, "bond_spread_bp": 935, "status_note": "持续处于困境债红灯区间"}}
+      ]
+    }
+  }
+}

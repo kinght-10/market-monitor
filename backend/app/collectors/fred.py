@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import csv
+import io
+from datetime import datetime, timedelta
+from typing import Any
+
+from .base import CollectorResult, HttpClient
+
+FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+
+
+def _parse_fred_csv(text: str) -> list[tuple[str, float]]:
+    rows: list[tuple[str, float]] = []
+    reader = csv.reader(io.StringIO(text))
+    next(reader, None)  # header
+    for parts in reader:
+        if len(parts) < 2:
+            continue
+        dt, raw = parts[0].strip(), parts[1].strip()
+        if not dt or not raw or raw == ".":
+            continue
+        try:
+            rows.append((dt, float(raw)))
+        except ValueError:
+            continue
+    return rows
+
+
+def collect_fred(client: HttpClient, lookback_days: int = 560) -> CollectorResult:
+    """Fetch free public FRED CSV series without requiring any API key."""
+    res = CollectorResult(source_group="fred")
+    cutoff = (datetime.utcnow() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+
+    direct_specs: list[tuple[str, str, float]] = [
+        ("DGS10", "us_10y_yield", 1.0),
+        ("T10Y2Y", "us_10y_2y_spread", 100.0),  # % -> bp
+        ("UNRATE", "us_unrate", 1.0),
+        ("SAHMREALTIME", "us_sahm_rule", 1.0),
+        ("BAMLH0A0HYM2", "us_hy_oas", 100.0),  # % -> bp
+        ("NFCI", "us_nfci", 1.0),
+    ]
+
+    for series_id, code, multiplier in direct_specs:
+        try:
+            text = client.get_text(FRED_CSV_URL.format(series_id=series_id))
+            parsed = _parse_fred_csv(text)
+            filtered = [(d, v * multiplier) for d, v in parsed if d >= cutoff]
+            if filtered:
+                for dt, val in filtered:
+                    res.records.append(
+                        {
+                            "indicator_code": code,
+                            "obs_date": dt,
+                            "value": round(val, 4),
+                            "source_status": "live",
+                        }
+                    )
+                res.live_indicators.append(code)
+        except Exception as exc:
+            res.errors[code] = str(exc)
+
+    # US CPI YoY from CPIAUCSL index
+    try:
+        text = client.get_text(FRED_CSV_URL.format(series_id="CPIAUCSL"))
+        parsed = _parse_fred_csv(text)
+        by_ym = {d[:7]: v for d, v in parsed}
+        yoy_points: list[tuple[str, float]] = []
+        for dt, val in parsed:
+            if dt < cutoff:
+                continue
+            y, m = int(dt[:4]), int(dt[5:7])
+            prev_key = f"{y - 1:04d}-{m:02d}"
+            prev_val = by_ym.get(prev_key)
+            if prev_val and prev_val > 0:
+                yoy_points.append((dt, (val / prev_val - 1.0) * 100.0))
+        if yoy_points:
+            for dt, val in yoy_points:
+                res.records.append(
+                    {
+                        "indicator_code": "us_cpi_yoy",
+                        "obs_date": dt,
+                        "value": round(val, 2),
+                        "source_status": "live",
+                    }
+                )
+            res.live_indicators.append("us_cpi_yoy")
+    except Exception as exc:
+        res.errors["us_cpi_yoy"] = str(exc)
+
+    # US Initial Claims 4-week moving average (in thousands) from ICSA
+    try:
+        text = client.get_text(FRED_CSV_URL.format(series_id="ICSA"))
+        parsed = _parse_fred_csv(text)
+        if len(parsed) >= 4:
+            ma_points: list[tuple[str, float, float]] = []
+            for idx in range(3, len(parsed)):
+                dt = parsed[idx][0]
+                if dt < cutoff:
+                    continue
+                window = [parsed[j][1] / 1000.0 for j in range(idx - 3, idx + 1)]
+                ma_points.append((dt, sum(window) / 4.0, parsed[idx][1] / 1000.0))
+            if ma_points:
+                for dt, ma_val, raw_k in ma_points:
+                    res.records.append(
+                        {
+                            "indicator_code": "us_initial_claims",
+                            "obs_date": dt,
+                            "value": round(ma_val, 1),
+                            "source_status": "live",
+                            "extra": {"latest_week_k": round(raw_k, 1)},
+                        }
+                    )
+                res.live_indicators.append("us_initial_claims")
+    except Exception as exc:
+        res.errors["us_initial_claims"] = str(exc)
+
+    return res

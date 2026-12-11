@@ -1,0 +1,70 @@
+name: Update MarketPulse Data & Deploy Pages
+
+on:
+  schedule:
+    # 交易日（周一至周五）每日 3 次自动更新：
+    # 00:00 UTC (北京时间 08:00 美股收盘后)
+    # 08:00 UTC (北京时间 16:00 A股收盘后)
+    # 14:00 UTC (北京时间 22:00 欧盘与美盘开盘)
+    - cron: "0 0,8,14 * * 1-5"
+    # 周日早间更新周度/宏观数据 (北京时间 09:00)
+    - cron: "0 1 * * 0"
+  workflow_dispatch:
+  push:
+    branches: ["main", "master"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "market-monitor-pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore historical SQLite database cache
+        uses: actions/cache@v4
+        with:
+          path: data/market_monitor.db
+          key: market-monitor-db-${{ github.run_id }}
+          restore-keys: |
+            market-monitor-db-
+
+      - name: Fetch live indicators & build static site
+        env:
+          HTTP_TIMEOUT_SECONDS: "12"
+          ENABLE_LIVE_FETCH: "true"
+        run: |
+          python3 backend/scripts/build_static_site.py --output dist --trigger github_actions
+
+      - name: Upload static Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
