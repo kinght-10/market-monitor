@@ -527,3 +527,281 @@ def build_category_summaries(snapshots: dict[str, dict[str, Any]]) -> list[dict[
             }
         )
     return summaries
+
+
+def build_section_conclusions(
+    snapshots: dict[str, dict[str, Any]], crisis: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """Generate dynamic, data-grounded investment research conclusions for each of the 4 sectors."""
+
+    def _v(code: str, default: float = 0.0) -> float:
+        s = snapshots.get(code) or {}
+        return float(s["latest_value"]) if s.get("latest_value") is not None else default
+
+    def _snap(code: str) -> dict[str, Any]:
+        return snapshots.get(code) or {}
+
+    def _pct_delta(code: str) -> float:
+        s = snapshots.get(code) or {}
+        return float(s.get("delta_pct") or 0.0)
+
+    # ==================== 1. 宏观经济结论 ====================
+    pmi = _v("cn_pmi_mfg", 50.0)
+    cn_cpi = _v("cn_cpi_yoy", 0.3)
+    cn_ppi = _v("cn_ppi_yoy", -1.5)
+    m2m1 = _v("cn_m2_m1_scissors", 5.0)
+    tsf = _v("cn_tsf_yoy", 8.5)
+    us_cpi = _v("us_cpi_yoy", 2.7)
+    unrate = _v("us_unrate", 4.1)
+    claims = _v("us_initial_claims", 200.0)
+    sahm = _v("us_sahm_rule", 0.2)
+    krtw = _v("kr_tw_chip_export_yoy", 30.0)
+    y10_2 = _v("us_10y_2y_spread", 30.0)
+
+    cn_growth_ok = pmi >= 50.0
+    cn_deflation_pressure = cn_ppi <= -1.5 or cn_cpi <= 0.2
+    us_recession_risk = sahm >= 0.5 or claims >= 260.0 or unrate >= 4.6
+    us_inflation_risk = us_cpi >= 3.0
+
+    if us_recession_risk:
+        macro_status = "critical"
+        macro_badge = "衰退风险升温"
+        macro_headline = f"美国就业指标逼近衰退红线（萨姆 {sahm:.2f} / 初请 {claims:.1f}k），全球宏观进入防御周期。"
+    elif cn_deflation_pressure or not cn_growth_ok or us_inflation_risk:
+        macro_status = "warning"
+        macro_badge = "温和修复 · 结构承压"
+        macro_headline = (
+            f"国内景气{'维持扩张' if cn_growth_ok else '仍在荣枯线下'}（PMI {pmi:.1f}）但工业价格偏弱（PPI {cn_ppi:+.2f}%），"
+            f"美国就业韧性仍在（初请 {claims:.1f}k），东亚芯片出口高增支撑外需。"
+        )
+    else:
+        macro_status = "normal"
+        macro_badge = "中美韧性 · 实体偏强"
+        macro_headline = f"中国制造扩张（PMI {pmi:.1f}）且美国就业稳健（萨姆 {sahm:.2f}），暂未见全球同步衰退信号。"
+
+    macro_bullets = [
+        f"国内增长与价格：官方制造业 PMI {pmi:.1f}（{'扩张区间' if cn_growth_ok else '收缩区间'}），CPI {cn_cpi:+.2f}% / PPI {cn_ppi:+.2f}%，{'上游通缩压力仍制约企业盈利弹性' if cn_deflation_pressure else '价格周期逐步企稳'}。",
+        f"国内信用货币：社融存量同比 {tsf:.2f}%，M2-M1 剪刀差 {m2m1:.2f}pct（{'资金活化改善中' if m2m1 < 6.0 else '企业活期资金偏弱，待政策宽信用落地'}）。",
+        f"海外周期与供应链：美国 CPI {us_cpi:.2f}%、失业率 {unrate:.2f}%、初请4周均值 {claims:.1f}k（萨姆 {sahm:.2f}），美债10Y-2Y利差 {y10_2:+.0f}bp；韩台半导体出口同比 {krtw:+.1f}% 印证实体科技订单景气。",
+    ]
+    macro_watch = "重点跟踪每周四美国初请失业金（守住 230k 以下）、国内 PPI 能否收窄至 -1% 以内，以及韩台半导体出口季调环比斜率。"
+
+    # ==================== 2. 金融市场结论 ====================
+    us10 = _v("us_10y_yield", 4.2)
+    cn10 = _v("cn_10y_yield", 1.8)
+    cn_us = _v("cn_us_10y_spread", -240.0)
+    dxy = _v("dxy", 104.0)
+    usdcnh = _v("usdcnh", 7.23)
+    brent = _v("brent_crude", 74.0)
+    gold = _v("gold_spot", 2900.0)
+    cgr = _v("copper_gold_ratio", 1.52)
+    vix = _v("vix", 19.0)
+    hy = _v("us_hy_oas", 336.0)
+    nfci = _v("us_nfci", -0.3)
+    kbw = _v("kbw_spx_rel_1m", -3.8)
+    bdc = _v("private_credit_bdc", 93.0)
+
+    if hy >= 450.0 or vix >= 35.0 or kbw <= -10.0 or nfci >= 0.5:
+        mkt_status = "critical"
+        mkt_badge = "金融压力警报"
+        mkt_headline = f"广谱信用或流动性出现紧张（HY OAS {hy:.0f}bp / VIX {vix:.1f} / 银行相对强弱 {kbw:+.2f}pct），优先控制风险敞口。"
+    elif cn_us <= -220.0 or us10 >= 4.4 or brent >= 88.0 or brent <= 62.0 or vix >= 25.0 or kbw <= -5.0 or bdc < 92.0:
+        mkt_status = "warning"
+        mkt_badge = "汇率利差约束 · 信用可控"
+        mkt_headline = (
+            f"中美10Y利差倒挂至 {cn_us:.0f}bp 对人民币（{usdcnh:.3f}）形成温和约束；"
+            f"但海外信用与金融环境仍属健康（HY OAS {hy:.0f}bp、NFCI {nfci:+.2f}、VIX {vix:.1f}），未现流动性恐慌。"
+        )
+    else:
+        mkt_status = "normal"
+        mkt_badge = "流动性友好 · 风险受控"
+        mkt_headline = f"全球无风险利率温和（美债10Y {us10:.2f}%），信用利差低位（HY OAS {hy:.0f}bp），大类资产处于风险友好环境。"
+
+    brent_comment = (
+        "高于 88 美元警惕二次通胀冲击"
+        if brent >= 88.0
+        else ("跌破 62 美元提示全球需求走弱" if brent <= 62.0 else "处于 62–88 美元舒适区间，通胀与衰退双向风险温和")
+    )
+    mkt_bullets = [
+        f"利率与汇率约束：美债10Y {us10:.2f}% / 中债10Y {cn10:.2f}%，中美利差 {cn_us:.0f}bp；美元指数 {dxy:.2f}，离岸人民币 {usdcnh:.4f}（{'接近 7.30 观察位' if usdcnh >= 7.25 else '运行平稳'}）。",
+        f"大宗商品定价：布伦特原油 ${brent:.2f}/bbl（{brent_comment}）；黄金 ${gold:.1f}/oz，铜金比 {cgr:.3f}。",
+        f"信用与银行压力：HY OAS {hy:.0f}bp、NFCI {nfci:+.2f}、私募信贷 BDC 指数 {bdc:.1f}、KBW银行 1M 相对标普 {kbw:+.2f}pct（{'暂未出现银行体系传染' if kbw > -5.0 else '银行股明显跑输，需高度警惕信用传导'}）。",
+    ]
+    mkt_watch = "核心盯盘：HY OAS 是否突破 400–450bp、KBW 银行单月跑输是否扩大至 -5pct 以下，以及布油与 USD/CNH 关键关口。"
+
+    # ==================== 3. A股股市结论 ====================
+    sh = _v("sh_index", 3460.0)
+    csi300 = _v("csi300", 4080.0)
+    star50 = _v("star50", 1080.0)
+    style_ratio = _v("csi1000_csi300_ratio", 1.58)
+    style_delta = _pct_delta("csi1000_csi300_ratio")
+    pe = _v("csi300_pe_ttm", 12.9)
+    pe_pct = _snap("csi300_pe_ttm").get("percentile") or 50.0
+    erp = _v("ashare_erp", 5.9)
+    turnover = _v("ashare_turnover", 1.5)
+    up_ratio = _v("ashare_up_ratio", 55.0)
+    margin = _v("margin_balance", 1.95)
+    nt_val = _v("ashare_national_team_signal", 1.0)
+    nt_extra = _snap("ashare_national_team_signal").get("extra") or {}
+    nt_regime = nt_extra.get("regime", "常态潜伏")
+    nt_yi = nt_extra.get("total_turnover_yi")
+
+    if erp >= 5.5 and nt_val >= 1.35:
+        as_status = "normal"
+        as_badge = "高赔率区 · 托底信号显现"
+        as_headline = (
+            f"A股股债性价比 ERP 达 {erp:.2f}%（高于 5.5% 配置线），叠加国家队宽基 ETF {nt_regime}（{nt_val:.2f}x），"
+            f"下行赔率保护较厚，中长期具备配置价值。"
+        )
+    elif erp <= 3.5 or turnover >= 2.2:
+        as_status = "warning"
+        as_badge = "情绪偏热 · 关注拥挤度"
+        as_headline = f"A股估值性价比收窄（ERP {erp:.2f}%）或成交显著过热（{turnover:.2f}万亿），短线需防高波动分歧。"
+    elif turnover <= 0.75:
+        as_status = "warning"
+        as_badge = "缩量磨底 · 等待放量"
+        as_headline = f"两市成交回落至 {turnover:.2f}万亿地量区，虽 ERP {erp:.2f}% 估值偏低，仍需增量资金破局。"
+    else:
+        as_status = "normal"
+        as_badge = "量价均衡 · 结构轮动"
+        as_headline = f"上证 {sh:.1f} / 沪深300 {csi300:.1f} 运行平稳，ERP {erp:.2f}% 赔率合理，两市成交 {turnover:.2f}万亿支撑结构性行情。"
+
+    nt_detail = (
+        f"7只宽基ETF合计成交 {nt_yi} 亿元（放量 {nt_val:.2f}x，{nt_regime}）"
+        if nt_yi is not None
+        else f"宽基ETF放量倍数 {nt_val:.2f}x（{nt_regime}）"
+    )
+    style_desc = "小盘成长略占优" if style_delta > 0.15 else ("大盘权重/红利占优" if style_delta < -0.15 else "大小盘风格均衡")
+    as_bullets = [
+        f"估值与赔率：沪深300 PE-TTM {pe:.2f}x（历史 {pe_pct:.0f}% 分位），股债性价比 ERP {erp:.2f}%（{'高赔率底部配置区' if erp >= 5.5 else ('中性区间' if erp >= 3.5 else '偏拥挤')}）。",
+        f"量能、情绪与杠杆：两市日成交额 {turnover:.2f}万亿元，全市场上涨家数占比 {up_ratio:.1f}%，两市融资余额 {margin:.3f}万亿元。",
+        f"国家队与风格轮动：{nt_detail}；科创50 {star50:.1f}，中证1000/沪深300 比值 {style_ratio:.3f}（{style_desc}）。",
+    ]
+    as_watch = "核心盯盘：国家队宽基 ETF 是否在回调日持续放量 ≥1.8x 强化底部支撑、两市成交能否稳定在 1.2 万亿以上，以及科创50相对沪深300的弹性。"
+
+    # ==================== 4. AI算力与信用链结论 ====================
+    capex = _v("hyperscaler_capex", 201.9)
+    tsmc = _v("tsmc_rev_yoy", 35.0)
+    sox = _v("sox_index", 5680.0)
+    nvda = _v("nvda_price", 146.5)
+    us_ai = _v("ai_infra_basket_us", 128.0)
+    cpo = _v("ai_cpo_basket_cn", 139.0)
+    dom_ai = _v("ai_domestic_compute_cn", 144.0)
+    h100 = _v("gpu_h100_hourly", 3.58)
+    token = _v("llm_token_cost_idx", 6.4)
+    cw = _v("neocloud_cds_spread", 1120.0)
+
+    if cw >= 1000.0 and h100 < 2.0:
+        ai_status = "critical"
+        ai_badge = "算力通缩 + 信用红灯"
+        ai_headline = f"H100 租价跌破 ${h100:.2f}/hr 且 CoreWeave CDS 高达 {cw:.0f}bp，AI 算力链条已进入抵押品贬值与违约高危区。"
+    elif cw >= 1000.0:
+        ai_status = "warning"
+        ai_badge = "景气尚强 · 局部信用红灯"
+        ai_headline = (
+            f"产业基本面依然强劲（云厂 Capex ${capex:.1f}B、台积电营收 +{tsmc:.1f}%、H100 租价 ${h100:.2f}/hr），"
+            f"但高杠杆新兴云信用亮红灯（CoreWeave CDS {cw:.0f}bp），呈「基本面强 + 尾部信用分化」格局。"
+        )
+    elif h100 < 2.0 or tsmc < 15.0:
+        ai_status = "warning"
+        ai_badge = "增速换挡 · 关注盈利兑现"
+        ai_headline = f"台积电营收增速（+{tsmc:.1f}%）或 GPU 租价（${h100:.2f}/hr）出现降温苗头，需验证云厂下一季 Capex 指引。"
+    else:
+        ai_status = "normal"
+        ai_badge = "高景气扩张 · 信用稳健"
+        ai_headline = f"云厂 Capex ${capex:.1f}B 与台积电 +{tsmc:.1f}% 共振扩张，海内外算力板块与现货租价均维持健康。"
+
+    ai_bullets = [
+        f"需求与供给硬核验证：北美四大云厂季度 Capex 合计 ${capex:.1f}B，台积电月度营收同比 +{tsmc:.1f}%，上游晶圆与算力资本开支尚未转向。",
+        f"海内外资本市场映射：费城半导体 SOX {sox:.1f}、NVDA ${nvda:.2f}、海外算力篮子 {us_ai:.1f}；A股光模块/CPO 指数 {cpo:.1f}，国产算力指数 {dom_ai:.1f}。",
+        f"现货价格与信用链条：H100 租价 ${h100:.2f}/hr（远离 $1.5 违约线），旗舰 LLM 输出成本 ${token:.2f}/1M tok；CoreWeave 5Y CDS {cw:.0f}bp（{'已处 >1000bp 困境债红灯区，警惕向私募信贷外溢' if cw >= 1000 else '信用利差受控'}）。",
+    ]
+    ai_watch = "核心盯盘：下一季四大云厂 2027 年 Capex 指引措辞、CoreWeave 违约/重组动向是否扩散至甲骨文/私募信贷，以及 H100 租价是否守住 $2.0/hr。"
+
+    return {
+        "macro": {
+            "category": "macro",
+            "title": "宏观经济研判结论",
+            "badge": macro_badge,
+            "status": macro_status,
+            "headline": macro_headline,
+            "bullets": macro_bullets,
+            "watchpoint": macro_watch,
+        },
+        "markets": {
+            "category": "markets",
+            "title": "金融市场研判结论",
+            "badge": mkt_badge,
+            "status": mkt_status,
+            "headline": mkt_headline,
+            "bullets": mkt_bullets,
+            "watchpoint": mkt_watch,
+        },
+        "ashare": {
+            "category": "ashare",
+            "title": "A股股市研判结论",
+            "badge": as_badge,
+            "status": as_status,
+            "headline": as_headline,
+            "bullets": as_bullets,
+            "watchpoint": as_watch,
+        },
+        "ai_compute": {
+            "category": "ai_compute",
+            "title": "AI算力与信用链研判结论",
+            "badge": ai_badge,
+            "status": ai_status,
+            "headline": ai_headline,
+            "bullets": ai_bullets,
+            "watchpoint": ai_watch,
+        },
+    }
+
+
+def build_executive_conclusion(
+    snapshots: dict[str, dict[str, Any]],
+    crisis: dict[str, Any],
+    section_conclusions: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Synthesize a top-level cross-market regime verdict across all 4 sectors and crisis monitor."""
+    trig = crisis["triggered_count"]
+    total = crisis["total_conditions"]
+    erp = float((snapshots.get("ashare_erp") or {}).get("latest_value") or 0.0)
+    nt_val = float((snapshots.get("ashare_national_team_signal") or {}).get("latest_value") or 1.0)
+    nt_regime = ((snapshots.get("ashare_national_team_signal") or {}).get("extra") or {}).get("regime", "常态潜伏")
+    cw = float((snapshots.get("neocloud_cds_spread") or {}).get("latest_value") or 0.0)
+    hy = float((snapshots.get("us_hy_oas") or {}).get("latest_value") or 0.0)
+    brent = float((snapshots.get("brent_crude") or {}).get("latest_value") or 0.0)
+
+    if trig >= 3:
+        status = "critical"
+        stance = "防御避险优先 · 系统性信用传染高危"
+        headline = f"危机升级组合信号已触发 {trig}/{total} 条（情景 {crisis['scenario']}），风险正从单点信用向广谱金融体系扩散，建议严格降杠杆、提高现金与黄金防御比重。"
+    elif trig == 2:
+        status = "warning"
+        stance = "中性偏防御 · 防范科技衰退扩散"
+        headline = f"危机升级组合信号触发 {trig}/{total} 条（情景 {crisis['scenario']}），建议控制高估值高杠杆科技敞口，紧盯信用利差与银行股表现。"
+    else:
+        status = "normal" if trig == 0 else "warning"
+        stance = "结构性配置 · 紧盯局部信用红灯" if trig == 1 else "温和风险偏好 · 均衡配置"
+        headline = (
+            f"跨市场主基调为「实体与A股赔率偏稳、AI尾部信用局部承压」："
+            f"危机组合信号仅触发 {trig}/{total} 条（CoreWeave CDS {cw:.0f}bp 单点红灯，HY OAS {hy:.0f}bp 未传染），"
+            f"布油 ${brent:.1f} 温和；A股 ERP {erp:.2f}% 叠加国家队 {nt_regime}（{nt_val:.2f}x）提供下方保护。"
+        )
+
+    highlights = [
+        f"宏观：{section_conclusions['macro']['badge']} — {section_conclusions['macro']['headline']}",
+        f"金融：{section_conclusions['markets']['badge']} — {section_conclusions['markets']['headline']}",
+        f"A股：{section_conclusions['ashare']['badge']} — {section_conclusions['ashare']['headline']}",
+        f"AI算力：{section_conclusions['ai_compute']['badge']} — {section_conclusions['ai_compute']['headline']}",
+    ]
+
+    return {
+        "stance": stance,
+        "status": status,
+        "headline": headline,
+        "highlights": highlights,
+        "crisis_note": f"危机推演结论：{crisis['scenario_title']}（情景概率 A {crisis['scenario_probs']['A']}% / B {crisis['scenario_probs']['B']}% / C {crisis['scenario_probs']['C']}%）。",
+    }
+

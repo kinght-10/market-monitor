@@ -234,6 +234,15 @@ class MarketMonitorTests(unittest.TestCase):
         overview = json.loads((out_dir / "data" / "overview.json").read_text(encoding="utf-8"))
         self.assertEqual(overview["indicator_count"], 44)
         self.assertEqual(overview["deployment_mode"], "static_pages")
+        self.assertIn("executive_conclusion", overview)
+        self.assertEqual(
+            set(overview["section_conclusions"].keys()),
+            {"macro", "markets", "ashare", "ai_compute"},
+        )
+        for sec in overview["section_conclusions"].values():
+            self.assertTrue(sec["headline"])
+            self.assertEqual(len(sec["bullets"]), 3)
+            self.assertTrue(sec["watchpoint"])
 
         hist_files = list((out_dir / "data" / "history").glob("*.json"))
         self.assertEqual(len(hist_files), 44)
@@ -241,6 +250,8 @@ class MarketMonitorTests(unittest.TestCase):
         self.assertTrue((out_dir / "data" / "exports" / "market_monitor.json").exists())
         md = (out_dir / "data" / "exports" / "market_daily_report.md").read_text(encoding="utf-8")
         self.assertIn("AI硬件调整 → 全球经济危机传导检查表", md)
+        self.assertIn("## 核心总览结论", md)
+        self.assertIn("板块结论", md)
 
 
 if __name__ == "__main__":

@@ -76,10 +76,14 @@ def build_json_report(
     snapshots: dict[str, dict[str, Any]],
     alerts: list[dict[str, Any]],
     runs: list[dict[str, Any]],
+    executive_conclusion: dict[str, Any] | None = None,
+    section_conclusions: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "indicator_count": len(INDICATORS),
+        "executive_conclusion": executive_conclusion,
+        "section_conclusions": section_conclusions,
         "barometers": barometers,
         "crisis_monitor": crisis_monitor,
         "alerts": alerts,
@@ -97,6 +101,8 @@ def build_markdown_report(
     crisis_monitor: dict[str, Any],
     snapshots: dict[str, dict[str, Any]],
     alerts: list[dict[str, Any]],
+    executive_conclusion: dict[str, Any] | None = None,
+    section_conclusions: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     live_cnt = sum(1 for s in snapshots.values() if s.get("source_status") == "live")
@@ -108,11 +114,28 @@ def build_markdown_report(
         "",
         f"> 生成时间：{now_str} ｜ 指标总数：{len(INDICATORS)} 项（实时 {live_cnt} / 结构化追踪 {struct_cnt} / 基线 {seed_cnt}）",
         "",
-        "## 一、顶层跨市场晴雨表",
-        "",
-        "| 综合信号 | 当前读数 | 状态判断 | 关键构成摘要 |",
-        "|---|---|---|---|",
     ]
+
+    if executive_conclusion:
+        lines.extend(
+            [
+                "## 核心总览结论",
+                "",
+                f"- **综合研判**：{LAMP_EMOJI.get(executive_conclusion.get('status', 'normal'), '')} **{executive_conclusion.get('stance', '')}**",
+                f"- **主线总结**：{executive_conclusion.get('headline', '')}",
+                f"- **{executive_conclusion.get('crisis_note', '')}**",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "## 一、顶层跨市场晴雨表",
+            "",
+            "| 综合信号 | 当前读数 | 状态判断 | 关键构成摘要 |",
+            "|---|---|---|---|",
+        ]
+    )
     for b in barometers:
         lines.append(
             f"| **{b['title']}** | `{b['value']}` | {LAMP_EMOJI.get(b['status'], '')} ({b['badge']}) | {b['subtext']} |"
@@ -180,13 +203,25 @@ def build_markdown_report(
             f"| {row['num']} | {row['name']} | **{row['value_text']}** | {row['green']} | {row['yellow']} | {row['red']} | {LAMP_EMOJI.get(row['lamp'], '')} |"
         )
 
-    # Full 4-dimension tables
-    lines.extend(["", "## 五、四大维度全量指标明细", ""])
+    # Full 4-dimension tables with per-sector conclusions
+    lines.extend(["", "## 五、四大维度研判结论与全量指标明细", ""])
     for cat_id, meta in CATEGORY_META.items():
+        lines.append(f"### {meta['name']}（{meta['subtitle']}）")
+        lines.append("")
+        sec = (section_conclusions or {}).get(cat_id)
+        if sec:
+            lines.append(
+                f"> **板块结论（{LAMP_EMOJI.get(sec['status'], '')} · {sec['badge']}）**：{sec['headline']}"
+            )
+            lines.append("")
+            for b in sec.get("bullets") or []:
+                lines.append(f"- {b}")
+            if sec.get("watchpoint"):
+                lines.append(f"- **重点观察**：{sec['watchpoint']}")
+            lines.append("")
+
         lines.extend(
             [
-                f"### {meta['name']}（{meta['subtitle']}）",
-                "",
                 "| 子模块 | 指标名称 | 最新值 | 较上期 | 历史分位 | 状态 | 日期 | 来源 |",
                 "|---|---|---|---|---|---|---|---|",
             ]

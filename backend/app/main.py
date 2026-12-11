@@ -14,7 +14,9 @@ from .collectors.composite import (
     build_barometers,
     build_category_summaries,
     build_crisis_monitor,
+    build_executive_conclusion,
     build_indicator_snapshots,
+    build_section_conclusions,
 )
 from .config import Settings, load_settings
 from .db import Database
@@ -76,6 +78,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         crisis = build_crisis_monitor(snapshots)
         barometers = build_barometers(snapshots, crisis)
         categories = build_category_summaries(snapshots)
+        section_conclusions = build_section_conclusions(snapshots, crisis)
+        executive_conclusion = build_executive_conclusion(
+            snapshots, crisis, section_conclusions
+        )
         alerts = db.get_alerts()
         runs = db.get_fetch_runs(limit=5)
         source_breakdown = {
@@ -87,6 +93,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "indicator_count": len(INDICATORS),
             "barometers": barometers,
+            "executive_conclusion": executive_conclusion,
+            "section_conclusions": section_conclusions,
             "categories": categories,
             "crisis_monitor": crisis,
             "alerts_summary": {
@@ -190,6 +198,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         snapshots = build_indicator_snapshots(db)
         crisis = build_crisis_monitor(snapshots)
         barometers = build_barometers(snapshots, crisis)
+        section_conclusions = build_section_conclusions(snapshots, crisis)
+        executive_conclusion = build_executive_conclusion(
+            snapshots, crisis, section_conclusions
+        )
         alerts = db.get_alerts()
         runs = db.get_fetch_runs(limit=5)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -203,7 +215,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             )
             return Response(content=content, media_type="text/csv; charset=utf-8", headers=headers)
         if fmt == "json":
-            content = build_json_report(barometers, crisis, snapshots, alerts, runs)
+            content = build_json_report(
+                barometers,
+                crisis,
+                snapshots,
+                alerts,
+                runs,
+                executive_conclusion=executive_conclusion,
+                section_conclusions=section_conclusions,
+            )
             headers = (
                 {"Content-Disposition": f'attachment; filename="market_monitor_{stamp}.json"'}
                 if download
@@ -213,7 +233,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 content=content, media_type="application/json; charset=utf-8", headers=headers
             )
         if fmt in {"md", "markdown"}:
-            content = build_markdown_report(barometers, crisis, snapshots, alerts)
+            content = build_markdown_report(
+                barometers,
+                crisis,
+                snapshots,
+                alerts,
+                executive_conclusion=executive_conclusion,
+                section_conclusions=section_conclusions,
+            )
             headers = (
                 {"Content-Disposition": f'attachment; filename="market_daily_report_{stamp}.md"'}
                 if download

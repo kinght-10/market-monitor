@@ -171,6 +171,56 @@ function renderIndicatorCard(item) {
   `;
 }
 
+function renderExecutiveConclusion() {
+  const exec = state.overview?.executive_conclusion;
+  const secMap = state.overview?.section_conclusions;
+  if (!exec || !secMap) return "";
+  const cards = CATEGORY_ORDER.map((catId) => {
+    const sec = secMap[catId];
+    if (!sec) return "";
+    const meta = state.categories[catId] || { name: catId };
+    return `
+      <button type="button" class="exec-item" data-jump-tab="${catId}">
+        <div class="exec-item-head">
+          <span class="exec-item-title">${meta.name}</span>
+          <span class="status-pill status-${sec.status}"><span class="lamp-dot"></span>${sec.badge}</span>
+        </div>
+        <div>${sec.headline}</div>
+      </button>
+    `;
+  }).join("");
+
+  return `
+    <section class="exec-conclusion" aria-label="跨市场综合研判结论">
+      <div class="exec-conclusion-top">
+        <span class="conclusion-eyebrow">跨市场综合研判结论（基于 44 项指标自动合成）</span>
+        <span class="status-pill status-${exec.status}"><span class="lamp-dot"></span>${exec.stance}</span>
+      </div>
+      <p class="exec-headline">${exec.headline}</p>
+      <div class="exec-grid">${cards}</div>
+    </section>
+  `;
+}
+
+function renderSectorConclusion(catId) {
+  const sec = state.overview?.section_conclusions?.[catId];
+  if (!sec) return "";
+  const bulletsHtml = (sec.bullets || [])
+    .map((b) => `<li>${b}</li>`)
+    .join("");
+  return `
+    <div class="sector-conclusion" data-conclusion-cat="${catId}">
+      <div class="sector-conclusion-head">
+        <span class="conclusion-eyebrow">${sec.title}</span>
+        <span class="status-pill status-${sec.status}"><span class="lamp-dot"></span>${sec.badge}</span>
+      </div>
+      <p class="sector-headline">${sec.headline}</p>
+      <ul class="conclusion-bullets">${bulletsHtml}</ul>
+      ${sec.watchpoint ? `<div class="conclusion-watch"><strong>重点观察：</strong>${sec.watchpoint}</div>` : ""}
+    </div>
+  `;
+}
+
 function renderIndicatorsView() {
   const kw = state.q.trim().toLowerCase();
   let items = state.indicators;
@@ -197,6 +247,11 @@ function renderIndicatorsView() {
 
   const catsToShow = state.tab === "all" ? CATEGORY_ORDER : [state.tab];
   const htmlParts = [];
+
+  // Show top-level executive conclusion banner on full overview when unfiltered
+  if (state.tab === "all" && !kw && !state.alertsOnly) {
+    htmlParts.push(renderExecutiveConclusion());
+  }
 
   for (const catId of catsToShow) {
     const catItems = items.filter((i) => i.category === catId);
@@ -226,12 +281,16 @@ function renderIndicatorsView() {
             <p class="category-sub">${meta.subtitle}</p>
           </div>
         </div>
+        ${!kw && !state.alertsOnly ? renderSectorConclusion(catId) : ""}
         ${subHtml}
       </div>
     `);
   }
 
   el.viewIndicators.innerHTML = htmlParts.join("");
+  el.viewIndicators.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
+  });
   el.viewIndicators.querySelectorAll(".metric-card").forEach((card) => {
     const open = () => openDrawer(card.dataset.code);
     card.addEventListener("click", open);

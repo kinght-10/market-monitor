@@ -17,7 +17,9 @@ from backend.app.collectors.composite import (
     build_barometers,
     build_category_summaries,
     build_crisis_monitor,
+    build_executive_conclusion,
     build_indicator_snapshots,
+    build_section_conclusions,
 )
 from backend.app.config import Settings, load_settings
 from backend.app.db import Database
@@ -59,6 +61,10 @@ def build_static_site(
     crisis = build_crisis_monitor(snapshots)
     barometers = build_barometers(snapshots, crisis)
     categories = build_category_summaries(snapshots)
+    section_conclusions = build_section_conclusions(snapshots, crisis)
+    executive_conclusion = build_executive_conclusion(
+        snapshots, crisis, section_conclusions
+    )
     alerts = db.get_alerts()
     runs = db.get_fetch_runs(limit=25)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -103,6 +109,8 @@ def build_static_site(
         "generated_at": now_iso,
         "indicator_count": len(INDICATORS),
         "barometers": barometers,
+        "executive_conclusion": executive_conclusion,
+        "section_conclusions": section_conclusions,
         "categories": categories,
         "crisis_monitor": crisis,
         "alerts_summary": {
@@ -148,11 +156,26 @@ def build_static_site(
         build_csv_report(snapshots), encoding="utf-8"
     )
     (exports_dir / "market_monitor.json").write_text(
-        build_json_report(barometers, crisis, snapshots, alerts, runs),
+        build_json_report(
+            barometers,
+            crisis,
+            snapshots,
+            alerts,
+            runs,
+            executive_conclusion=executive_conclusion,
+            section_conclusions=section_conclusions,
+        ),
         encoding="utf-8",
     )
     (exports_dir / "market_daily_report.md").write_text(
-        build_markdown_report(barometers, crisis, snapshots, alerts),
+        build_markdown_report(
+            barometers,
+            crisis,
+            snapshots,
+            alerts,
+            executive_conclusion=executive_conclusion,
+            section_conclusions=section_conclusions,
+        ),
         encoding="utf-8",
     )
 
