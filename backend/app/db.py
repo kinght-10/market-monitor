@@ -164,7 +164,24 @@ class Database:
             return 0
         now_iso = datetime.now(timezone.utc).isoformat()
         written = 0
+        live_dates_by_code: dict[str, list[str]] = {}
+        for rec in records:
+            code = rec.get("indicator_code")
+            if rec.get("source_status") == "live" and code in INDICATOR_MAP:
+                live_dates_by_code.setdefault(code, []).append(str(rec["obs_date"])[:10])
+
         with self.connect() as conn:
+            for code, dates in live_dates_by_code.items():
+                if len(dates) >= 10:
+                    conn.execute(
+                        "DELETE FROM observations WHERE indicator_code=? AND source_status='seed'",
+                        (code,),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM observations WHERE indicator_code=? AND source_status='seed' AND obs_date > ?",
+                        (code, max(dates)),
+                    )
             for rec in records:
                 code = rec["indicator_code"]
                 if code not in INDICATOR_MAP:
