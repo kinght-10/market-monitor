@@ -3,11 +3,11 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime, timedelta
-from typing import Any
 
 from .base import CollectorResult, HttpClient
 
-FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+# Adding cosd=<YYYY-MM-DD> restricts FRED CSV generation to recent years (fast <1s response)
+FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={cosd}"
 
 
 def _parse_fred_csv(text: str) -> list[tuple[str, float]]:
@@ -31,6 +31,7 @@ def collect_fred(client: HttpClient, lookback_days: int = 560) -> CollectorResul
     """Fetch free public FRED CSV series without requiring any API key."""
     res = CollectorResult(source_group="fred")
     cutoff = (datetime.utcnow() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    yoy_cosd = (datetime.utcnow() - timedelta(days=lookback_days + 400)).strftime("%Y-%m-%d")
 
     direct_specs: list[tuple[str, str, float]] = [
         ("DGS10", "us_10y_yield", 1.0),
@@ -43,7 +44,8 @@ def collect_fred(client: HttpClient, lookback_days: int = 560) -> CollectorResul
 
     for series_id, code, multiplier in direct_specs:
         try:
-            text = client.get_text(FRED_CSV_URL.format(series_id=series_id))
+            url = FRED_CSV_URL.format(series_id=series_id, cosd=cutoff)
+            text = client.get_text(url)
             parsed = _parse_fred_csv(text)
             filtered = [(d, v * multiplier) for d, v in parsed if d >= cutoff]
             if filtered:
@@ -62,7 +64,7 @@ def collect_fred(client: HttpClient, lookback_days: int = 560) -> CollectorResul
 
     # US CPI YoY from CPIAUCSL index
     try:
-        text = client.get_text(FRED_CSV_URL.format(series_id="CPIAUCSL"))
+        text = client.get_text(FRED_CSV_URL.format(series_id="CPIAUCSL", cosd=yoy_cosd))
         parsed = _parse_fred_csv(text)
         by_ym = {d[:7]: v for d, v in parsed}
         yoy_points: list[tuple[str, float]] = []
@@ -90,7 +92,7 @@ def collect_fred(client: HttpClient, lookback_days: int = 560) -> CollectorResul
 
     # US Initial Claims 4-week moving average (in thousands) from ICSA
     try:
-        text = client.get_text(FRED_CSV_URL.format(series_id="ICSA"))
+        text = client.get_text(FRED_CSV_URL.format(series_id="ICSA", cosd=yoy_cosd))
         parsed = _parse_fred_csv(text)
         if len(parsed) >= 4:
             ma_points: list[tuple[str, float, float]] = []

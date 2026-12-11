@@ -259,4 +259,121 @@ def collect_eastmoney(client: HttpClient) -> CollectorResult:
             )
         res.live_indicators.append("ai_domestic_compute_cn")
 
+    # Eastmoney Datacenter public JSON for China macro, CN 10Y bond yield, and A-share margin balance
+    dc_base = (
+        "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        "?pageSize=24&pageNumber=1&sortColumns={sort_col}&sortTypes=-1&reportName={report}"
+    )
+
+    def _fetch_dc(report: str, sort_col: str) -> list[dict[str, Any]]:
+        payload = client.get_json(dc_base.format(report=report, sort_col=sort_col))
+        return ((payload.get("result") or {}).get("data")) or []
+
+    # China PMI
+    try:
+        rows = _fetch_dc("RPT_ECONOMY_PMI", "REPORT_DATE")
+        pts = []
+        for r in rows:
+            dt = str(r.get("REPORT_DATE", ""))[:10]
+            val = r.get("MAKE_INDEX")
+            if dt and val is not None:
+                pts.append((dt, float(val)))
+        if pts:
+            for dt, val in pts:
+                res.records.append({"indicator_code": "cn_pmi_mfg", "obs_date": dt, "value": round(val, 1), "source_status": "live"})
+            res.live_indicators.append("cn_pmi_mfg")
+    except Exception as exc:
+        res.errors["cn_pmi_mfg"] = str(exc)
+
+    # China CPI YoY
+    try:
+        rows = _fetch_dc("RPT_ECONOMY_CPI", "REPORT_DATE")
+        pts = []
+        for r in rows:
+            dt = str(r.get("REPORT_DATE", ""))[:10]
+            val = r.get("NATIONAL_SAME")
+            if dt and val is not None:
+                pts.append((dt, float(val)))
+        if pts:
+            for dt, val in pts:
+                res.records.append({"indicator_code": "cn_cpi_yoy", "obs_date": dt, "value": round(val, 2), "source_status": "live"})
+            res.live_indicators.append("cn_cpi_yoy")
+    except Exception as exc:
+        res.errors["cn_cpi_yoy"] = str(exc)
+
+    # China PPI YoY
+    try:
+        rows = _fetch_dc("RPT_ECONOMY_PPI", "REPORT_DATE")
+        pts = []
+        for r in rows:
+            dt = str(r.get("REPORT_DATE", ""))[:10]
+            val = r.get("BASE_SAME")
+            if dt and val is not None:
+                pts.append((dt, float(val)))
+        if pts:
+            for dt, val in pts:
+                res.records.append({"indicator_code": "cn_ppi_yoy", "obs_date": dt, "value": round(val, 2), "source_status": "live"})
+            res.live_indicators.append("cn_ppi_yoy")
+    except Exception as exc:
+        res.errors["cn_ppi_yoy"] = str(exc)
+
+    # China M2 - M1 YoY scissors
+    try:
+        rows = _fetch_dc("RPT_ECONOMY_CURRENCY_SUPPLY", "REPORT_DATE")
+        pts = []
+        for r in rows:
+            dt = str(r.get("REPORT_DATE", ""))[:10]
+            m2 = r.get("BASIC_CURRENCY_SAME")
+            m1 = r.get("CURRENCY_SAME")
+            if dt and m2 is not None and m1 is not None:
+                pts.append((dt, float(m2) - float(m1)))
+        if pts:
+            for dt, val in pts:
+                res.records.append({"indicator_code": "cn_m2_m1_scissors", "obs_date": dt, "value": round(val, 2), "source_status": "live"})
+            res.live_indicators.append("cn_m2_m1_scissors")
+    except Exception as exc:
+        res.errors["cn_m2_m1_scissors"] = str(exc)
+
+    # China 10Y Treasury Yield (ChinaBond)
+    try:
+        url = (
+            "https://datacenter-web.eastmoney.com/api/data/v1/get"
+            "?pageSize=260&pageNumber=1&sortColumns=SOLAR_DATE&sortTypes=-1"
+            "&reportName=RPTA_WEB_TREASURYYIELD"
+        )
+        rows = ((client.get_json(url).get("result") or {}).get("data")) or []
+        pts = []
+        for r in rows:
+            dt = str(r.get("SOLAR_DATE", ""))[:10]
+            val = r.get("EMM00166466")  # China 10Y treasury yield
+            if dt and val is not None:
+                pts.append((dt, float(val)))
+        if pts:
+            for dt, val in pts:
+                res.records.append({"indicator_code": "cn_10y_yield", "obs_date": dt, "value": round(val, 3), "source_status": "live"})
+            res.live_indicators.append("cn_10y_yield")
+    except Exception as exc:
+        res.errors["cn_10y_yield"] = str(exc)
+
+    # A-share Margin Balance (万亿元)
+    try:
+        url = (
+            "https://datacenter-web.eastmoney.com/api/data/v1/get"
+            "?pageSize=220&pageNumber=1&sortColumns=DIM_DATE&sortTypes=-1"
+            "&reportName=RPTA_RZRQ_LSHJ"
+        )
+        rows = ((client.get_json(url).get("result") or {}).get("data")) or []
+        pts = []
+        for r in rows:
+            dt = str(r.get("DIM_DATE", ""))[:10]
+            val = r.get("RZYE")
+            if dt and val is not None:
+                pts.append((dt, float(val) / 1e12))
+        if pts:
+            for dt, val in pts:
+                res.records.append({"indicator_code": "margin_balance", "obs_date": dt, "value": round(val, 3), "source_status": "live"})
+            res.live_indicators.append("margin_balance")
+    except Exception as exc:
+        res.errors["margin_balance"] = str(exc)
+
     return res
