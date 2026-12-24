@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-11",
+  "updated_at": "2026-12-25",
   "notes": "结构化追踪季度/月度基本面及非免费直连信用读数，用户可直接维护更新或通过脚本追加，服务端支持热读取。",
   "series": {
     "hyperscaler_capex": {
@@ -76,7 +76,8 @@
         {"date": "2026-09-15", "value": 3.80},
         {"date": "2026-10-15", "value": 3.68},
         {"date": "2026-11-16", "value": 3.65, "extra": {"range_usd_hr": "2.0 - 4.5", "median_usd_hr": 3.65}},
-        {"date": "2026-12-07", "value": 3.58, "extra": {"range_usd_hr": "2.0 - 4.4", "median_usd_hr": 3.58}}
+        {"date": "2026-12-07", "value": 3.58, "extra": {"range_usd_hr": "2.0 - 4.4", "median_usd_hr": 3.58}},
+        {"date": "2026-12-24", "value": 3.19, "extra": {"range_usd_hr": "3.17 - 3.21 (SDH100RT)", "median_usd_hr": 3.19, "source_tier": "T1", "source_name": "Silicon Data (SDH100RT)", "source_note": "Silicon Data 官方 SDH100RT 新兴云基准指数（12月日度区间 $3.17-$3.21/hr）；对照 GetDeploying 按需中位数 $3.99-$4.09/hr"}}
       ]
     },
     "neocloud_cds_spread": {
@@ -97,7 +98,8 @@
         {"date": "2026-10-15", "value": 1060},
         {"date": "2026-11-05", "value": 1289, "extra": {"unsecured_yield_pct": 16.1, "status_note": "阶段峰值"}},
         {"date": "2026-11-16", "value": 1155, "extra": {"unsecured_yield_pct": 15.5, "bond_spread_bp": 960}},
-        {"date": "2026-12-07", "value": 1120, "extra": {"unsecured_yield_pct": 15.2, "bond_spread_bp": 935, "status_note": "持续处于困境债红灯区间"}}
+        {"date": "2026-12-07", "value": 1120, "extra": {"unsecured_yield_pct": 15.2, "bond_spread_bp": 935, "status_note": "持续处于困境债红灯区间"}},
+        {"date": "2026-12-22", "value": 1104, "extra": {"unsecured_yield_pct": 15.3, "status_note": "持续处于困境债红灯区间，较峰值略有回落", "source_tier": "T2", "source_name": "irates.today (SEC/DTCC SBS) + longbridge.com + bondterminal.com", "source_note": "正规财经数据平台交叉印证口径（2026-12-22 5Y CDS 1103.8-1104bp；2031/2032 无担保债收益率约 15.1%-16.2%）"}}
       ]
     }
   }
