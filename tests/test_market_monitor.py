@@ -345,6 +345,121 @@ class MarketMonitorTests(unittest.TestCase):
         self.assertEqual(_format_quarter_label("2026-12-31"), "2026Q4")
         self.assertEqual(_next_year_label("2026-12-31"), "2027 年")
 
+    def test_cboe_vix_em_treasury_margin_and_sahm_fallbacks(self) -> None:
+        from backend.app.collectors.eastmoney import (
+            collect_eastmoney_us_bonds_fallback,
+            collect_eastmoney_us_macro_fallback,
+            compute_sahm_from_unrate,
+            normalize_margin_trillion,
+            parse_em_treasury_rows,
+        )
+        from backend.app.collectors.yahoo import parse_cboe_vix_csv
+
+        # 1. Cboe official VIX CSV parsing (MM/DD/YYYY -> YYYY-MM-DD)
+        vix_csv = (
+            "DATE,OPEN,HIGH,LOW,CLOSE\n"
+            "01/02/2024,13.2,14.0,13.0,13.5\n"
+            "12/23/2026,18.1,19.0,17.9,18.42\n"
+            "12/24/2026,18.4,18.9,18.0,18.75\n"
+        )
+        parsed_vix = parse_cboe_vix_csv(vix_csv, min_date="2024-06-01")
+        self.assertNotIn("2024-01-02", parsed_vix)
+        self.assertEqual(parsed_vix["2026-12-23"], 18.42)
+        self.assertEqual(parsed_vix["2026-12-24"], 18.75)
+
+        # 2. Margin unit normalizer (yuan, yi-yuan, trillion-yuan)
+        self.assertEqual(normalize_margin_trillion(1.88e12), 1.88)
+        self.assertEqual(normalize_margin_trillion(18850.5), 1.885)
+        self.assertEqual(normalize_margin_trillion(1.92), 1.92)
+        self.assertIsNone(normalize_margin_trillion("-"))
+
+        # 3. Eastmoney China/US Treasury parser (direct spread & US10-US2 fallback)
+        treasury_rows = [
+            {
+                "SOLAR_DATE": "2026-12-23 00:00:00",
+                "EMM00166466": 1.72,
+                "EMG00001310": 4.45,
+                "EMG00001306": 4.10,
+                "EMG01339436": 0.35,
+            },
+            {
+                "SOLAR_DATE": "2026-12-24",
+                "EMM00166466": 1.71,
+                "EMG00001310": 4.50,
+                "EMG00001306": 4.12,
+                "EMG01339436": None,
+            },
+        ]
+        bonds = parse_em_treasury_rows(treasury_rows)
+        self.assertEqual(bonds["cn_10y_yield"][-1], ("2026-12-24", 1.71))
+        self.assertEqual(bonds["us_10y_yield"][-1], ("2026-12-24", 4.5))
+        self.assertEqual(bonds["us_10y_2y_spread"], [("2026-12-23", 35.0), ("2026-12-24", 38.0)])
+
+        # 4. Sahm Rule exact computation from monthly UNRATE
+        # 14 months flat at 3.5%, then rising to 4.1% -> MA3 rises by 0.40pp at month 17
+        months = [f"2025-{m:02d}-01" for m in range(1, 13)] + [f"2026-{m:02d}-01" for m in range(1, 7)]
+        vals = [3.5] * 14 + [3.8, 4.0, 4.3, 4.4]
+        sahm_pts = compute_sahm_from_unrate(list(zip(months, vals)))
+        self.assertEqual(sahm_pts[0], ("2026-03-01", 0.1))  # MA3=(3.5+3.5+3.8)/3=3.6 -> 0.10
+        self.assertEqual(sahm_pts[-1], ("2026-06-01", 0.73))  # MA3=(4.0+4.3+4.4)/3=4.233 -> 0.73
+
+        # 5. End-to-end Eastmoney US bonds & US macro fallbacks via stub client
+        class _EmStub:
+            def get_json(self, url: str, headers=None, timeout=None) -> dict:
+                if "RPTA_WEB_TREASURYYIELD" in url:
+                    return {"result": {"data": treasury_rows}}
+                if "EMG00000733" in url:
+                    return {
+                        "result": {
+                            "data": [{"REPORT_DATE": "2026-11-01 00:00:00", "VALUE": 2.7}]
+                        }
+                    }
+                if "EMG00001039" in url:
+                    return {
+                        "result": {
+                            "data": [
+                                {"REPORT_DATE": f"{dt} 00:00:00", "VALUE": v}
+                                for dt, v in zip(months, vals)
+                            ]
+                        }
+                    }
+                return {"result": {"data": []}}
+
+        stub = _EmStub()
+        fb_bonds = collect_eastmoney_us_bonds_fallback(stub, {"us_10y_yield", "us_10y_2y_spread"})  # type: ignore[arg-type]
+        self.assertEqual(set(fb_bonds.live_indicators), {"us_10y_yield", "us_10y_2y_spread"})
+
+        fb_macro = collect_eastmoney_us_macro_fallback(
+            stub, {"us_cpi_yoy", "us_unrate", "us_sahm_rule"}  # type: ignore[arg-type]
+        )
+        self.assertEqual(set(fb_macro.live_indicators), {"us_cpi_yoy", "us_unrate", "us_sahm_rule"})
+
+    def test_kbwb_proxy_fallback_for_kbw_spx_rel_1m(self) -> None:
+        from backend.app.collectors.yahoo import collect_yahoo
+
+        # 25 trading days of synthetic klines: ^BKX fails everywhere, KBWB succeeds on Eastmoney
+        dates = [f"2026-11-{d:02d}" for d in range(1, 26)]
+        spx_klines = [f"{dt},5000,{5000 + i * 10},5000,5000,1,1,0" for i, dt in enumerate(dates)]
+        kbwb_klines = [f"{dt},60,{60 + i * 0.5},60,60,1,1,0" for i, dt in enumerate(dates)]
+
+        class _YahooStub:
+            def get_json(self, url: str, headers=None, timeout=None) -> dict:
+                if "secid=100.SPX" in url:
+                    return {"data": {"klines": spx_klines}}
+                if "secid=105.KBWB" in url:
+                    return {"data": {"klines": kbwb_klines}}
+                raise RuntimeError("mock unavailable")
+
+            def get_text(self, url: str, headers=None, timeout=None) -> str:
+                raise RuntimeError("mock unavailable")
+
+        res = collect_yahoo(_YahooStub())  # type: ignore[arg-type]
+        self.assertIn("kbw_spx_rel_1m", res.live_indicators)
+        self.assertNotIn("raw:^BKX", res.errors)
+        kbw_recs = [r for r in res.records if r["indicator_code"] == "kbw_spx_rel_1m"]
+        self.assertGreaterEqual(len(kbw_recs), 5)
+        self.assertEqual(kbw_recs[-1]["extra"]["bank_proxy"], "KBWB")
+
     def test_indicators_history_and_filtering(self) -> None:
         res_all = self._get("/api/indicators")
         self.assertEqual(res_all.status, 200)

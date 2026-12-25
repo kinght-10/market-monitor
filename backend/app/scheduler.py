@@ -15,7 +15,11 @@ from .collectors.composite import (
     generate_alerts,
     recompute_cross_source_derived,
 )
-from .collectors.eastmoney import collect_eastmoney
+from .collectors.eastmoney import (
+    collect_eastmoney,
+    collect_eastmoney_us_bonds_fallback,
+    collect_eastmoney_us_macro_fallback,
+)
 from .collectors.fred import collect_fred, collect_fred_vix_fallback
 from .collectors.seed_data import build_seed_observations
 from .collectors.yahoo import collect_yahoo, collect_yahoo_us10y_fallback
@@ -114,7 +118,19 @@ class RefreshOrchestrator:
                 errors[res.source_group] = res.errors
 
         # Cross-source fallbacks when primary sources fail
-        if allow_live and scope in {"all", "markets"}:
+        if allow_live and scope in {"all", "macro", "markets"}:
+            missing_us_bonds = {"us_10y_yield", "us_10y_2y_spread"} - live_codes
+            if missing_us_bonds:
+                fb_bonds = collect_eastmoney_us_bonds_fallback(client, missing_us_bonds)
+                if fb_bonds.records:
+                    self.db.upsert_observations(fb_bonds.records)
+                    live_codes.update(fb_bonds.live_indicators)
+                    if "fred" in errors:
+                        for code in fb_bonds.live_indicators:
+                            errors["fred"].pop(code, None)
+                elif fb_bonds.errors:
+                    errors[fb_bonds.source_group] = fb_bonds.errors
+
             if "us_10y_yield" not in live_codes:
                 fb_us10 = collect_yahoo_us10y_fallback(client)
                 if fb_us10.records:
@@ -125,6 +141,19 @@ class RefreshOrchestrator:
                 elif fb_us10.errors:
                     errors[fb_us10.source_group] = fb_us10.errors
 
+            missing_us_macro = {"us_cpi_yoy", "us_unrate", "us_sahm_rule"} - live_codes
+            if missing_us_macro:
+                fb_macro = collect_eastmoney_us_macro_fallback(client, missing_us_macro)
+                if fb_macro.records:
+                    self.db.upsert_observations(fb_macro.records)
+                    live_codes.update(fb_macro.live_indicators)
+                    if "fred" in errors:
+                        for code in fb_macro.live_indicators:
+                            errors["fred"].pop(code, None)
+                if fb_macro.errors:
+                    errors[fb_macro.source_group] = fb_macro.errors
+
+        if allow_live and scope in {"all", "markets"}:
             if "vix" not in live_codes:
                 fb_vix = collect_fred_vix_fallback(client)
                 if fb_vix.records:
@@ -141,6 +170,21 @@ class RefreshOrchestrator:
         recompute_cross_source_derived(self.db)
         save_snapshot_history(self.db.get_all_series_map(), self.snapshot_archive_path)
         snapshots = build_indicator_snapshots(self.db)
+        if allow_live:
+            snap_by_code = {s["code"]: s for s in snapshots}
+            if (
+                "cn_10y_yield" in live_codes
+                and "csi300_pe_ttm" in live_codes
+                and (snap_by_code.get("ashare_erp") or {}).get("source_status") == "live"
+            ):
+                live_codes.add("ashare_erp")
+            if (
+                "cn_10y_yield" in live_codes
+                and "us_10y_yield" in live_codes
+                and (snap_by_code.get("cn_us_10y_spread") or {}).get("source_status") == "live"
+            ):
+                live_codes.add("cn_us_10y_spread")
+
         alerts = generate_alerts(snapshots)
         self.db.replace_alerts(alerts)
 

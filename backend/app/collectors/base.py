@@ -30,21 +30,36 @@ class HttpClient:
     def __init__(self, timeout_seconds: float = 6.0) -> None:
         self.timeout_seconds = timeout_seconds
         self._pool = urllib3.PoolManager(
-            num_pools=8,
-            maxsize=8,
-            timeout=urllib3.Timeout(connect=min(3.0, timeout_seconds), read=timeout_seconds),
+            num_pools=16,
+            maxsize=16,
+            timeout=urllib3.Timeout(connect=min(5.0, timeout_seconds), read=timeout_seconds),
             retries=urllib3.Retry(total=1, connect=0, read=1, backoff_factor=0.3),
         )
 
-    def get_text(self, url: str, headers: dict[str, str] | None = None) -> str:
+    def get_text(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> str:
         merged = dict(DEFAULT_HEADERS)
         if headers:
             merged.update(headers)
-        resp = self._pool.request("GET", url, headers=merged)
+        req_timeout = (
+            urllib3.Timeout(connect=min(8.0, timeout), read=timeout)
+            if timeout is not None
+            else None
+        )
+        resp = self._pool.request("GET", url, headers=merged, timeout=req_timeout)
         if resp.status >= 400:
             raise RuntimeError(f"HTTP {resp.status} for {url}")
         return resp.data.decode("utf-8", errors="replace")
 
-    def get_json(self, url: str, headers: dict[str, str] | None = None) -> Any:
-        text = self.get_text(url, headers=headers)
+    def get_json(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        text = self.get_text(url, headers=headers, timeout=timeout)
         return json.loads(text)

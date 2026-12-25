@@ -20,6 +20,7 @@ EM_GLOBAL_KLINE_URL = (
 )
 
 STOOQ_CSV_URL = "https://stooq.com/q/d/l/?s={sym}&i=d"
+CBOE_VIX_CSV_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
 
 HISTORY_MIN_DATE = "2024-06-01"
 DEFAULT_BASKET_ANCHOR_DATE = "2025-06-02"
@@ -35,6 +36,7 @@ EM_FALLBACK_SECIDS: dict[str, list[str]] = {
     "^GSPC": ["100.SPX"],
     "^SOX": ["100.SOX"],
     "^BKX": ["100.BKX"],
+    "KBWB": ["105.KBWB", "107.KBWB"],
     "NVDA": ["105.NVDA"],
     "TSM": ["106.TSM"],
     "AVGO": ["105.AVGO"],
@@ -52,6 +54,8 @@ STOOQ_FALLBACK_SYMS: dict[str, str] = {
     "GC=F": "gc.f",
     "HG=F": "hg.f",
     "^GSPC": "^spx",
+    "^SOX": "^sox",
+    "KBWB": "kbwb.us",
     "NVDA": "nvda.us",
     "TSM": "tsm.us",
     "AVGO": "avgo.us",
@@ -61,6 +65,45 @@ STOOQ_FALLBACK_SYMS: dict[str, str] = {
     "ARCC": "arcc.us",
     "OBDC": "obdc.us",
 }
+
+
+def parse_cboe_vix_csv(text: str, min_date: str = HISTORY_MIN_DATE) -> dict[str, float]:
+    """Parse official Cboe VIX_History.csv (MM/DD/YYYY,OPEN,HIGH,LOW,CLOSE) into {YYYY-MM-DD: close}."""
+    reader = csv.reader(io.StringIO(text))
+    next(reader, None)  # header
+    out: dict[str, float] = {}
+    for parts in reader:
+        if len(parts) < 5:
+            continue
+        raw_dt, raw_close = parts[0].strip(), parts[4].strip()
+        if not raw_dt or not raw_close:
+            continue
+        if "/" in raw_dt:
+            segs = raw_dt.split("/")
+            if len(segs) != 3:
+                continue
+            try:
+                dt = f"{int(segs[2]):04d}-{int(segs[0]):02d}-{int(segs[1]):02d}"
+            except ValueError:
+                continue
+        elif len(raw_dt) >= 10 and raw_dt[4] == "-" and raw_dt[7] == "-":
+            dt = raw_dt[:10]
+        else:
+            continue
+        if dt < min_date:
+            continue
+        try:
+            val = float(raw_close)
+            if val > 0:
+                out[dt] = val
+        except ValueError:
+            continue
+    return out
+
+
+def _fetch_cboe_vix_closes(client: HttpClient) -> dict[str, float]:
+    text = client.get_text(CBOE_VIX_CSV_URL, headers={"Accept": "text/csv,text/plain,*/*"})
+    return parse_cboe_vix_csv(text)
 
 
 def _fetch_em_global_closes(client: HttpClient, secid: str) -> dict[str, float]:
@@ -132,8 +175,18 @@ def _fetch_yahoo_only(client: HttpClient, symbol: str) -> dict[str, float]:
 
 
 def _fetch_global_closes(client: HttpClient, symbol: str) -> dict[str, float]:
-    """Fetch global market closes with resilient Eastmoney Global -> Yahoo -> Stooq waterfall."""
+    """Fetch global market closes with resilient Cboe(VIX) -> Eastmoney -> Stooq -> Yahoo waterfall."""
     errors: list[str] = []
+
+    # 0. Official Cboe CDN for ^VIX (fast, zero rate-limit)
+    if symbol == "^VIX":
+        try:
+            out = _fetch_cboe_vix_closes(client)
+            if len(out) >= 10:
+                return out
+            errors.append("cboe: insufficient rows")
+        except Exception as exc:
+            errors.append(f"cboe: {exc}")
 
     # 1. Eastmoney Global Kline (fast, zero 429 on GitHub Actions)
     for secid in EM_FALLBACK_SECIDS.get(symbol, []):
@@ -144,15 +197,7 @@ def _fetch_global_closes(client: HttpClient, symbol: str) -> dict[str, float]:
         except Exception as exc:
             errors.append(f"em({secid}): {exc}")
 
-    # 2. Yahoo Finance Chart API
-    try:
-        out = _fetch_yahoo_only(client, symbol)
-        if len(out) >= 10:
-            return out
-    except Exception as exc:
-        errors.append(f"yahoo: {exc}")
-
-    # 3. Stooq public CSV fallback
+    # 2. Stooq public CSV (avoids unnecessary Yahoo 429 on cloud IPs)
     stooq_sym = STOOQ_FALLBACK_SYMS.get(symbol)
     if stooq_sym:
         try:
@@ -161,6 +206,14 @@ def _fetch_global_closes(client: HttpClient, symbol: str) -> dict[str, float]:
                 return out
         except Exception as exc:
             errors.append(f"stooq({stooq_sym}): {exc}")
+
+    # 3. Yahoo Finance Chart API fallback
+    try:
+        out = _fetch_yahoo_only(client, symbol)
+        if len(out) >= 10:
+            return out
+    except Exception as exc:
+        errors.append(f"yahoo: {exc}")
 
     raise RuntimeError("; ".join(errors) or f"No data for {symbol}")
 
@@ -189,28 +242,43 @@ def _build_equal_weight_index(
 
 
 def collect_yahoo_us10y_fallback(client: HttpClient) -> CollectorResult:
-    """Fallback US 10Y Treasury Yield via Yahoo Finance ^TNX when FRED DGS10 fails."""
+    """Fallback US 10Y Treasury Yield via Yahoo ^TNX or Stooq 10usy.b when FRED and Eastmoney fail."""
     res = CollectorResult(source_group="yahoo_fallback")
+    errors: list[str] = []
+    closes: dict[str, float] = {}
+    fb_label = "Yahoo ^TNX"
+
     try:
         closes = _fetch_yahoo_only(client, "^TNX")
-        if closes:
-            for dt, raw_val in sorted(closes.items()):
-                # Yahoo ^TNX quotes yield * 10 (e.g., 42.5 -> 4.25%)
-                val = raw_val / 10.0 if raw_val > 20.0 else raw_val
-                if 0.0 < val < 20.0:
-                    res.records.append(
-                        {
-                            "indicator_code": "us_10y_yield",
-                            "obs_date": dt,
-                            "value": round(val, 4),
-                            "source_status": "live",
-                            "extra": {"fallback_source": "Yahoo ^TNX"},
-                        }
-                    )
-            if res.records:
-                res.live_indicators.append("us_10y_yield")
     except Exception as exc:
-        res.errors["us_10y_yield"] = str(exc)
+        errors.append(f"yahoo: {exc}")
+
+    if not closes:
+        try:
+            closes = _fetch_stooq_closes(client, "10usy.b")
+            fb_label = "Stooq 10usy.b"
+        except Exception as exc:
+            errors.append(f"stooq: {exc}")
+
+    if closes:
+        for dt, raw_val in sorted(closes.items()):
+            # Yahoo ^TNX quotes yield * 10 (e.g., 42.5 -> 4.25%); Stooq 10usy.b quotes yield directly (4.25)
+            val = raw_val / 10.0 if raw_val > 20.0 else raw_val
+            if 0.0 < val < 20.0:
+                res.records.append(
+                    {
+                        "indicator_code": "us_10y_yield",
+                        "obs_date": dt,
+                        "value": round(val, 4),
+                        "source_status": "live",
+                        "extra": {"fallback_source": fb_label},
+                    }
+                )
+        if res.records:
+            res.live_indicators.append("us_10y_yield")
+            return res
+
+    res.errors["us_10y_yield"] = "; ".join(errors) or "Empty US 10Y yield fallback"
     return res
 
 
@@ -255,6 +323,19 @@ def collect_yahoo(client: HttpClient) -> CollectorResult:
         except Exception as exc:
             res.errors[f"raw:{sym}"] = str(exc)
 
+    # If ^BKX index fails (e.g., EM empty + Yahoo 429), use KBWB ETF (tracks ^BKX 1:1 in % return)
+    bank_series = fetched_raw.get("^BKX")
+    bank_proxy: str | None = None
+    if not bank_series:
+        try:
+            kbwb_closes = _fetch_global_closes(client, "KBWB")
+            if len(kbwb_closes) > 21:
+                bank_series = kbwb_closes
+                bank_proxy = "KBWB"
+                res.errors.pop("raw:^BKX", None)
+        except Exception as exc:
+            res.errors["raw:KBWB"] = str(exc)
+
     # Copper / Gold ratio * 1000
     if "HG=F" in fetched_raw and "GC=F" in fetched_raw:
         copper, gold = fetched_raw["HG=F"], fetched_raw["GC=F"]
@@ -274,9 +355,9 @@ def collect_yahoo(client: HttpClient) -> CollectorResult:
                     )
             res.live_indicators.append("copper_gold_ratio")
 
-    # KBW Bank Index vs S&P 500 1-Month (20 trading day) excess return (pct)
-    if "^BKX" in fetched_raw and "^GSPC" in fetched_raw:
-        bkx, spx = fetched_raw["^BKX"], fetched_raw["^GSPC"]
+    # KBW Bank Index (or KBWB ETF proxy) vs S&P 500 1-Month (20 trading day) excess return (pct)
+    if bank_series and "^GSPC" in fetched_raw:
+        bkx, spx = bank_series, fetched_raw["^GSPC"]
         kre = fetched_raw.get("KRE", {})
         common = sorted(set(bkx.keys()) & set(spx.keys()))
         if len(common) > 21:
@@ -285,10 +366,12 @@ def collect_yahoo(client: HttpClient) -> CollectorResult:
                 bkx_ret = (bkx[dt] / bkx[prev_dt] - 1.0) * 100.0
                 spx_ret = (spx[dt] / spx[prev_dt] - 1.0) * 100.0
                 rel = bkx_ret - spx_ret
-                extra = {
+                extra: dict[str, object] = {
                     "bkx_1m_pct": round(bkx_ret, 2),
                     "spx_1m_pct": round(spx_ret, 2),
                 }
+                if bank_proxy:
+                    extra["bank_proxy"] = bank_proxy
                 if dt in kre and prev_dt in kre and kre[prev_dt] > 0:
                     extra["kre_1m_pct"] = round((kre[dt] / kre[prev_dt] - 1.0) * 100.0, 2)
                 res.records.append(

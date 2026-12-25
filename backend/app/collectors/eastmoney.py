@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -18,6 +19,32 @@ EM_MARKET_BREADTH_URL = (
     "?fltt=2&invt=2&secids=1.000001,0.399001"
     "&fields=f12,f14,f104,f105,f106&ut=fa5fd1943c7b386f172d6893dbfba10b"
 )
+
+# Eastmoney Datacenter v1 requires columns=ALL&source=WEB&client=WEB; omitting them returns result=null silently
+EM_DC_V1_URL = (
+    "https://datacenter-web.eastmoney.com/api/data/v1/get"
+    "?columns=ALL&source=WEB&client=WEB"
+    "&pageSize={page_size}&pageNumber=1&sortColumns={sort_col}&sortTypes=-1"
+    "&reportName={report}"
+)
+
+# Eastmoney China/US Treasury Yield endpoint (returns CN 10Y, US 10Y, US 2Y, US 10Y-2Y in one call)
+EM_DC_V0_BOND_URL = (
+    "https://datacenter.eastmoney.com/api/data/get"
+    "?type=RPTA_WEB_TREASURYYIELD&sty=ALL&st=SOLAR_DATE&sr=-1"
+    "&token=894050c76af8597a853f5b408b759f5d&p=1&ps=500"
+)
+
+# Eastmoney US macro economic value endpoint (fallback when FRED times out on cloud IPs)
+EM_DC_USA_MACRO_URL = (
+    "https://datacenter-web.eastmoney.com/api/data/v1/get"
+    "?reportName=RPT_ECONOMICVALUE_USA&columns=ALL"
+    "&filter=(INDICATOR_ID%3D%22{indicator_id}%22)"
+    "&pageNumber=1&pageSize=120&sortColumns=REPORT_DATE&sortTypes=-1"
+    "&source=WEB&client=WEB"
+)
+
+EM_DC_HEADERS = {"Referer": "https://data.eastmoney.com/"}
 
 CSINDEX_PERF_URL = (
     "https://www.csindex.com.cn/csindex-home/perf/index-perf"
@@ -112,7 +139,17 @@ def parse_market_breadth_payload(payload: dict[str, Any]) -> dict[str, Any] | No
 
 
 def _fetch_em_kline(client: HttpClient, secid: str, limit: int = 380) -> list[dict[str, Any]]:
-    payload = client.get_json(EM_KLINE_URL.format(secid=secid, limit=limit))
+    url = EM_KLINE_URL.format(secid=secid, limit=limit)
+    payload: Any = None
+    for attempt in range(2):
+        try:
+            payload = client.get_json(url)
+            break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.4)
+                continue
+            raise
     klines = ((payload.get("data") or {}).get("klines")) or []
     rows: list[dict[str, Any]] = []
     for line in klines:
@@ -131,6 +168,136 @@ def _fetch_em_kline(client: HttpClient, secid: str, limit: int = 380) -> list[di
         except ValueError:
             continue
     return rows
+
+
+def normalize_margin_trillion(raw_val: Any) -> float | None:
+    """Normalize A-share margin balance from yuan (>1e9), yi-yuan (>1e3), or trillion-yuan to trillion RMB."""
+    if raw_val in (None, "", "-"):
+        return None
+    try:
+        v = float(raw_val)
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    if v > 1e9:
+        v = v / 1e12
+    elif v > 1e3:
+        v = v / 1e4
+    if not (0.2 <= v <= 20.0):
+        return None
+    return round(v, 3)
+
+
+def parse_em_treasury_rows(rows: list[dict[str, Any]]) -> dict[str, list[tuple[str, float]]]:
+    """Parse Eastmoney RPTA_WEB_TREASURYYIELD rows into CN10Y, US10Y, and US 10Y-2Y spread (bp)."""
+    cn10: dict[str, float] = {}
+    us10: dict[str, float] = {}
+    us_spread: dict[str, float] = {}
+
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        dt = _normalize_date(r.get("SOLAR_DATE"))
+        if not dt:
+            continue
+
+        raw_cn10 = r.get("EMM00166466")
+        if raw_cn10 not in (None, "", "-"):
+            try:
+                v = float(raw_cn10)
+                if 0.0 < v < 20.0:
+                    cn10[dt] = round(v, 3)
+            except (TypeError, ValueError):
+                pass
+
+        val_us10: float | None = None
+        raw_us10 = r.get("EMG00001310")
+        if raw_us10 not in (None, "", "-"):
+            try:
+                v = float(raw_us10)
+                if 0.0 < v < 20.0:
+                    val_us10 = v
+                    us10[dt] = round(v, 4)
+            except (TypeError, ValueError):
+                pass
+
+        raw_spread = r.get("EMG01339436")
+        if raw_spread not in (None, "", "-"):
+            try:
+                us_spread[dt] = round(float(raw_spread) * 100.0, 2)
+            except (TypeError, ValueError):
+                pass
+        elif val_us10 is not None:
+            raw_us2 = r.get("EMG00001306")
+            if raw_us2 not in (None, "", "-"):
+                try:
+                    us_spread[dt] = round((val_us10 - float(raw_us2)) * 100.0, 2)
+                except (TypeError, ValueError):
+                    pass
+
+    return {
+        "cn_10y_yield": sorted(cn10.items()),
+        "us_10y_yield": sorted(us10.items()),
+        "us_10y_2y_spread": sorted(us_spread.items()),
+    }
+
+
+def compute_sahm_from_unrate(points: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """Compute Claudia Sahm's real-time recession indicator from monthly US unemployment rate (%).
+
+    Formula: 3-month moving average minus the minimum of 3-month moving averages over the prior 12 months
+    (floored at 0.0 percentage points).
+    """
+    dedup = sorted({dt: val for dt, val in points}.items())
+    if len(dedup) < 15:
+        return []
+    ma3: list[tuple[str, float]] = []
+    for i in range(2, len(dedup)):
+        avg = (dedup[i][1] + dedup[i - 1][1] + dedup[i - 2][1]) / 3.0
+        ma3.append((dedup[i][0], avg))
+    if len(ma3) < 13:
+        return []
+    out: list[tuple[str, float]] = []
+    for i in range(12, len(ma3)):
+        window_min = min(ma3[j][1] for j in range(i - 12, i + 1))
+        out.append((ma3[i][0], round(max(0.0, ma3[i][1] - window_min), 2)))
+    return out
+
+
+def _fetch_dc(
+    client: HttpClient,
+    report: str,
+    sort_col: str,
+    page_size: int = 24,
+) -> list[dict[str, Any]]:
+    url = EM_DC_V1_URL.format(report=report, sort_col=sort_col, page_size=page_size)
+    payload = client.get_json(url, headers=EM_DC_HEADERS)
+    rows = ((payload.get("result") or {}).get("data")) or []
+    if not rows:
+        msg = payload.get("message") or payload.get("code") or "empty data"
+        raise RuntimeError(f"Empty Eastmoney datacenter response for {report}: {msg}")
+    return rows
+
+
+def _fetch_em_treasury_rows(client: HttpClient) -> list[dict[str, Any]]:
+    """Fetch Eastmoney China/US Treasury yield table using v0 primary endpoint with v1 fallback."""
+    errors: list[str] = []
+    try:
+        payload = client.get_json(EM_DC_V0_BOND_URL, headers=EM_DC_HEADERS)
+        rows = ((payload.get("result") or {}).get("data")) or []
+        if rows:
+            return rows
+        errors.append("v0 empty")
+    except Exception as exc:
+        errors.append(f"v0: {exc}")
+
+    try:
+        return _fetch_dc(client, "RPTA_WEB_TREASURYYIELD", "SOLAR_DATE", page_size=300)
+    except Exception as exc:
+        errors.append(f"v1: {exc}")
+
+    raise RuntimeError("; ".join(errors))
 
 
 def _build_equal_weight_from_klines(
@@ -414,120 +581,283 @@ def collect_eastmoney(client: HttpClient) -> CollectorResult:
         res.live_indicators.append("ai_domestic_compute_cn")
 
     # Eastmoney Datacenter public JSON for China macro, CN 10Y bond yield, and A-share margin balance
-    dc_base = (
-        "https://datacenter-web.eastmoney.com/api/data/v1/get"
-        "?pageSize=24&pageNumber=1&sortColumns={sort_col}&sortTypes=-1&reportName={report}"
-    )
-
-    def _fetch_dc(report: str, sort_col: str) -> list[dict[str, Any]]:
-        payload = client.get_json(dc_base.format(report=report, sort_col=sort_col))
-        return ((payload.get("result") or {}).get("data")) or []
-
     # China PMI
     try:
-        rows = _fetch_dc("RPT_ECONOMY_PMI", "REPORT_DATE")
+        rows = _fetch_dc(client, "RPT_ECONOMY_PMI", "REPORT_DATE", page_size=36)
         pts = []
         for r in rows:
-            dt = str(r.get("REPORT_DATE", ""))[:10]
+            dt = _normalize_date(r.get("REPORT_DATE"))
             val = r.get("MAKE_INDEX")
-            if dt and val is not None:
+            if dt and val not in (None, "", "-"):
                 pts.append((dt, float(val)))
-        if pts:
-            for dt, val in pts:
-                res.records.append({"indicator_code": "cn_pmi_mfg", "obs_date": dt, "value": round(val, 1), "source_status": "live"})
-            res.live_indicators.append("cn_pmi_mfg")
+        if not pts:
+            raise RuntimeError("No valid MAKE_INDEX points in RPT_ECONOMY_PMI")
+        for dt, val in pts:
+            res.records.append(
+                {"indicator_code": "cn_pmi_mfg", "obs_date": dt, "value": round(val, 1), "source_status": "live"}
+            )
+        res.live_indicators.append("cn_pmi_mfg")
     except Exception as exc:
         res.errors["cn_pmi_mfg"] = str(exc)
 
     # China CPI YoY
     try:
-        rows = _fetch_dc("RPT_ECONOMY_CPI", "REPORT_DATE")
+        rows = _fetch_dc(client, "RPT_ECONOMY_CPI", "REPORT_DATE", page_size=36)
         pts = []
         for r in rows:
-            dt = str(r.get("REPORT_DATE", ""))[:10]
+            dt = _normalize_date(r.get("REPORT_DATE"))
             val = r.get("NATIONAL_SAME")
-            if dt and val is not None:
+            if dt and val not in (None, "", "-"):
                 pts.append((dt, float(val)))
-        if pts:
-            for dt, val in pts:
-                res.records.append({"indicator_code": "cn_cpi_yoy", "obs_date": dt, "value": round(val, 2), "source_status": "live"})
-            res.live_indicators.append("cn_cpi_yoy")
+        if not pts:
+            raise RuntimeError("No valid NATIONAL_SAME points in RPT_ECONOMY_CPI")
+        for dt, val in pts:
+            res.records.append(
+                {"indicator_code": "cn_cpi_yoy", "obs_date": dt, "value": round(val, 2), "source_status": "live"}
+            )
+        res.live_indicators.append("cn_cpi_yoy")
     except Exception as exc:
         res.errors["cn_cpi_yoy"] = str(exc)
 
     # China PPI YoY
     try:
-        rows = _fetch_dc("RPT_ECONOMY_PPI", "REPORT_DATE")
+        rows = _fetch_dc(client, "RPT_ECONOMY_PPI", "REPORT_DATE", page_size=36)
         pts = []
         for r in rows:
-            dt = str(r.get("REPORT_DATE", ""))[:10]
+            dt = _normalize_date(r.get("REPORT_DATE"))
             val = r.get("BASE_SAME")
-            if dt and val is not None:
+            if dt and val not in (None, "", "-"):
                 pts.append((dt, float(val)))
-        if pts:
-            for dt, val in pts:
-                res.records.append({"indicator_code": "cn_ppi_yoy", "obs_date": dt, "value": round(val, 2), "source_status": "live"})
-            res.live_indicators.append("cn_ppi_yoy")
+        if not pts:
+            raise RuntimeError("No valid BASE_SAME points in RPT_ECONOMY_PPI")
+        for dt, val in pts:
+            res.records.append(
+                {"indicator_code": "cn_ppi_yoy", "obs_date": dt, "value": round(val, 2), "source_status": "live"}
+            )
+        res.live_indicators.append("cn_ppi_yoy")
     except Exception as exc:
         res.errors["cn_ppi_yoy"] = str(exc)
 
     # China M2 - M1 YoY scissors
     try:
-        rows = _fetch_dc("RPT_ECONOMY_CURRENCY_SUPPLY", "REPORT_DATE")
+        rows = _fetch_dc(client, "RPT_ECONOMY_CURRENCY_SUPPLY", "REPORT_DATE", page_size=36)
         pts = []
         for r in rows:
-            dt = str(r.get("REPORT_DATE", ""))[:10]
+            dt = _normalize_date(r.get("REPORT_DATE"))
             m2 = r.get("BASIC_CURRENCY_SAME")
             m1 = r.get("CURRENCY_SAME")
-            if dt and m2 is not None and m1 is not None:
+            if dt and m2 not in (None, "", "-") and m1 not in (None, "", "-"):
                 pts.append((dt, float(m2) - float(m1)))
-        if pts:
-            for dt, val in pts:
-                res.records.append({"indicator_code": "cn_m2_m1_scissors", "obs_date": dt, "value": round(val, 2), "source_status": "live"})
-            res.live_indicators.append("cn_m2_m1_scissors")
+        if not pts:
+            raise RuntimeError("No valid M2/M1 points in RPT_ECONOMY_CURRENCY_SUPPLY")
+        for dt, val in pts:
+            res.records.append(
+                {"indicator_code": "cn_m2_m1_scissors", "obs_date": dt, "value": round(val, 2), "source_status": "live"}
+            )
+        res.live_indicators.append("cn_m2_m1_scissors")
     except Exception as exc:
         res.errors["cn_m2_m1_scissors"] = str(exc)
 
-    # China 10Y Treasury Yield (ChinaBond)
+    # China 10Y Treasury Yield (ChinaBond via Eastmoney v0 primary + v1 fallback)
     try:
-        url = (
-            "https://datacenter-web.eastmoney.com/api/data/v1/get"
-            "?pageSize=260&pageNumber=1&sortColumns=SOLAR_DATE&sortTypes=-1"
-            "&reportName=RPTA_WEB_TREASURYYIELD"
-        )
-        rows = ((client.get_json(url).get("result") or {}).get("data")) or []
-        pts = []
-        for r in rows:
-            dt = str(r.get("SOLAR_DATE", ""))[:10]
-            val = r.get("EMM00166466")  # China 10Y treasury yield
-            if dt and val is not None:
-                pts.append((dt, float(val)))
-        if pts:
-            for dt, val in pts:
-                res.records.append({"indicator_code": "cn_10y_yield", "obs_date": dt, "value": round(val, 3), "source_status": "live"})
-            res.live_indicators.append("cn_10y_yield")
+        rows = _fetch_em_treasury_rows(client)
+        parsed_bonds = parse_em_treasury_rows(rows)
+        pts = parsed_bonds["cn_10y_yield"]
+        if not pts:
+            raise RuntimeError("No valid EMM00166466 points in RPTA_WEB_TREASURYYIELD")
+        for dt, val in pts:
+            res.records.append(
+                {"indicator_code": "cn_10y_yield", "obs_date": dt, "value": val, "source_status": "live"}
+            )
+        res.live_indicators.append("cn_10y_yield")
     except Exception as exc:
         res.errors["cn_10y_yield"] = str(exc)
 
-    # A-share Margin Balance (万亿元)
+    # A-share Margin Balance (万亿元): RPTA_WEB_MARGIN_DAILYTRADE primary + RPTA_RZRQ_LSHJ fallback
     try:
-        url = (
-            "https://datacenter-web.eastmoney.com/api/data/v1/get"
-            "?pageSize=220&pageNumber=1&sortColumns=DIM_DATE&sortTypes=-1"
-            "&reportName=RPTA_RZRQ_LSHJ"
-        )
-        rows = ((client.get_json(url).get("result") or {}).get("data")) or []
-        pts = []
-        for r in rows:
-            dt = str(r.get("DIM_DATE", ""))[:10]
-            val = r.get("RZYE")
-            if dt and val is not None:
-                pts.append((dt, float(val) / 1e12))
-        if pts:
-            for dt, val in pts:
-                res.records.append({"indicator_code": "margin_balance", "obs_date": dt, "value": round(val, 3), "source_status": "live"})
-            res.live_indicators.append("margin_balance")
+        margin_pts: dict[str, float] = {}
+        margin_errors: list[str] = []
+        try:
+            rows = _fetch_dc(client, "RPTA_WEB_MARGIN_DAILYTRADE", "STATISTICS_DATE", page_size=260)
+            for r in rows:
+                dt = _normalize_date(r.get("STATISTICS_DATE"))
+                if not dt:
+                    continue
+                fin = r.get("FIN_BALANCE")
+                loan = r.get("LOAN_BALANCE")
+                raw = fin
+                if fin not in (None, "", "-") and loan not in (None, "", "-"):
+                    try:
+                        raw = float(fin) + float(loan)
+                    except (TypeError, ValueError):
+                        raw = fin
+                val = normalize_margin_trillion(raw)
+                if val is not None:
+                    margin_pts[dt] = val
+        except Exception as exc:
+            margin_errors.append(f"dailytrade: {exc}")
+
+        if not margin_pts:
+            try:
+                rows = _fetch_dc(client, "RPTA_RZRQ_LSHJ", "DIM_DATE", page_size=260)
+                for r in rows:
+                    dt = _normalize_date(r.get("DIM_DATE"))
+                    if not dt:
+                        continue
+                    raw = r.get("RZRQYE") if r.get("RZRQYE") not in (None, "", "-") else r.get("RZYE")
+                    val = normalize_margin_trillion(raw)
+                    if val is not None:
+                        margin_pts[dt] = val
+            except Exception as exc:
+                margin_errors.append(f"lshj: {exc}")
+
+        if not margin_pts:
+            raise RuntimeError("; ".join(margin_errors) or "No valid margin balance rows")
+        for dt, val in sorted(margin_pts.items()):
+            res.records.append(
+                {"indicator_code": "margin_balance", "obs_date": dt, "value": val, "source_status": "live"}
+            )
+        res.live_indicators.append("margin_balance")
     except Exception as exc:
         res.errors["margin_balance"] = str(exc)
 
     return res
+
+
+def collect_eastmoney_us_bonds_fallback(
+    client: HttpClient,
+    missing_codes: set[str] | None = None,
+) -> CollectorResult:
+    """Fallback US 10Y Yield and US 10Y-2Y Spread from Eastmoney RPTA_WEB_TREASURYYIELD when FRED fails."""
+    res = CollectorResult(source_group="eastmoney_us_bonds_fallback")
+    wanted = missing_codes if missing_codes is not None else {"us_10y_yield", "us_10y_2y_spread"}
+    targets = wanted & {"us_10y_yield", "us_10y_2y_spread"}
+    if not targets:
+        return res
+
+    try:
+        rows = _fetch_em_treasury_rows(client)
+        parsed = parse_em_treasury_rows(rows)
+        for code in ("us_10y_yield", "us_10y_2y_spread"):
+            if code not in targets:
+                continue
+            pts = parsed.get(code) or []
+            if pts:
+                for dt, val in pts:
+                    res.records.append(
+                        {
+                            "indicator_code": code,
+                            "obs_date": dt,
+                            "value": val,
+                            "source_status": "live",
+                            "extra": {"fallback_source": "Eastmoney RPTA_WEB_TREASURYYIELD"},
+                        }
+                    )
+                res.live_indicators.append(code)
+            else:
+                res.errors[code] = f"No valid {code} points in RPTA_WEB_TREASURYYIELD"
+    except Exception as exc:
+        for code in sorted(targets):
+            res.errors[code] = str(exc)
+    return res
+
+
+def _fetch_em_usa_macro_series(client: HttpClient, indicator_id: str) -> list[tuple[str, float]]:
+    url = EM_DC_USA_MACRO_URL.format(indicator_id=indicator_id)
+    payload = client.get_json(url, headers=EM_DC_HEADERS)
+    rows = ((payload.get("result") or {}).get("data")) or []
+    by_date: dict[str, float] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        dt = _normalize_date(r.get("REPORT_DATE"))
+        val = r.get("VALUE")
+        if dt and val not in (None, "", "-"):
+            try:
+                by_date[dt] = float(val)
+            except (TypeError, ValueError):
+                continue
+    return sorted(by_date.items())
+
+
+def collect_eastmoney_us_macro_fallback(
+    client: HttpClient,
+    missing_codes: set[str] | None = None,
+    lookback_days: int = 560,
+) -> CollectorResult:
+    """Fallback US CPI YoY, Unemployment Rate, and derived Sahm Rule from Eastmoney when FRED times out."""
+    res = CollectorResult(source_group="eastmoney_us_macro_fallback")
+    wanted = (
+        missing_codes
+        if missing_codes is not None
+        else {"us_cpi_yoy", "us_unrate", "us_sahm_rule"}
+    )
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+
+    if "us_cpi_yoy" in wanted:
+        try:
+            pts = _fetch_em_usa_macro_series(client, "EMG00000733")
+            filtered = [(dt, round(v, 2)) for dt, v in pts if dt >= cutoff]
+            if filtered:
+                for dt, val in filtered:
+                    res.records.append(
+                        {
+                            "indicator_code": "us_cpi_yoy",
+                            "obs_date": dt,
+                            "value": val,
+                            "source_status": "live",
+                            "extra": {"fallback_source": "Eastmoney EMG00000733"},
+                        }
+                    )
+                res.live_indicators.append("us_cpi_yoy")
+            else:
+                res.errors["us_cpi_yoy"] = "Empty Eastmoney EMG00000733 response"
+        except Exception as exc:
+            res.errors["us_cpi_yoy"] = str(exc)
+
+    if "us_unrate" in wanted or "us_sahm_rule" in wanted:
+        try:
+            unrate_all = _fetch_em_usa_macro_series(client, "EMG00001039")
+            if not unrate_all:
+                raise RuntimeError("Empty Eastmoney EMG00001039 response")
+
+            if "us_unrate" in wanted:
+                filtered_u = [(dt, round(v, 2)) for dt, v in unrate_all if dt >= cutoff]
+                if filtered_u:
+                    for dt, val in filtered_u:
+                        res.records.append(
+                            {
+                                "indicator_code": "us_unrate",
+                                "obs_date": dt,
+                                "value": val,
+                                "source_status": "live",
+                                "extra": {"fallback_source": "Eastmoney EMG00001039"},
+                            }
+                        )
+                    res.live_indicators.append("us_unrate")
+
+            if "us_sahm_rule" in wanted:
+                sahm_all = compute_sahm_from_unrate(unrate_all)
+                filtered_s = [(dt, v) for dt, v in sahm_all if dt >= cutoff]
+                if filtered_s:
+                    for dt, val in filtered_s:
+                        res.records.append(
+                            {
+                                "indicator_code": "us_sahm_rule",
+                                "obs_date": dt,
+                                "value": val,
+                                "source_status": "live",
+                                "extra": {"fallback_source": "Derived from Eastmoney US UNRATE"},
+                            }
+                        )
+                    res.live_indicators.append("us_sahm_rule")
+                else:
+                    res.errors["us_sahm_rule"] = "Insufficient UNRATE history for Sahm Rule"
+        except Exception as exc:
+            if "us_unrate" in wanted:
+                res.errors["us_unrate"] = str(exc)
+            if "us_sahm_rule" in wanted:
+                res.errors["us_sahm_rule"] = str(exc)
+
+    return res
+

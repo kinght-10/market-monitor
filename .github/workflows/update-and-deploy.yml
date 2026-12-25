@@ -51,8 +51,9 @@ jobs:
 
       - name: Fetch live indicators & build static site
         env:
-          HTTP_TIMEOUT_SECONDS: "12"
+          HTTP_TIMEOUT_SECONDS: "15"
           ENABLE_LIVE_FETCH: "true"
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: |
           python3 backend/scripts/build_static_site.py --output dist --trigger github_actions
 
