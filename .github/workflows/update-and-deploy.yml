@@ -38,12 +38,15 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Restore historical SQLite database cache
+      - name: Restore historical SQLite & daily snapshot cache
         uses: actions/cache@v4
         with:
-          path: data/market_monitor.db
-          key: market-monitor-db-${{ github.run_id }}
+          path: |
+            data/market_monitor.db
+            data/snapshot_history.json
+          key: market-monitor-data-${{ github.run_id }}
           restore-keys: |
+            market-monitor-data-
             market-monitor-db-
 
       - name: Fetch live indicators & build static site

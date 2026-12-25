@@ -4,7 +4,11 @@ import asyncio
 import logging
 from typing import Any
 
-from .collectors.ai_compute import collect_ai_compute
+from .collectors.ai_compute import (
+    collect_ai_compute,
+    load_snapshot_history,
+    save_snapshot_history,
+)
 from .collectors.base import CollectorResult, HttpClient
 from .collectors.composite import (
     build_indicator_snapshots,
@@ -12,9 +16,9 @@ from .collectors.composite import (
     recompute_cross_source_derived,
 )
 from .collectors.eastmoney import collect_eastmoney
-from .collectors.fred import collect_fred
+from .collectors.fred import collect_fred, collect_fred_vix_fallback
 from .collectors.seed_data import build_seed_observations
-from .collectors.yahoo import collect_yahoo
+from .collectors.yahoo import collect_yahoo, collect_yahoo_us10y_fallback
 from .config import Settings
 from .db import Database
 
@@ -27,6 +31,7 @@ class RefreshOrchestrator:
     def __init__(self, db: Database, settings: Settings) -> None:
         self.db = db
         self.settings = settings
+        self.snapshot_archive_path = settings.database_path.parent / "snapshot_history.json"
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -36,14 +41,20 @@ class RefreshOrchestrator:
         if not self.db.has_observations():
             seed_records = build_seed_observations()
             self.db.upsert_observations(seed_records)
+            archived_snaps = load_snapshot_history(self.snapshot_archive_path)
+            if archived_snaps:
+                self.db.upsert_observations(archived_snaps)
 
-        # Always merge structured fundamentals JSON so edits to config/ai_fundamentals.json take effect
+        # Always reconcile structured fundamentals JSON so edits/deletions in config/ai_fundamentals.json take effect
         client = HttpClient(timeout_seconds=self.settings.http_timeout_seconds)
         ai_res = collect_ai_compute(
             client, self.settings.fundamentals_path, enable_live=False
         )
-        if ai_res.records:
-            self.db.upsert_observations(ai_res.records)
+        if ai_res.records or ai_res.structured_indicators:
+            self.db.upsert_observations(
+                ai_res.records,
+                sync_structured_codes=set(ai_res.structured_indicators),
+            )
 
         recompute_cross_source_derived(self.db)
         snapshots = build_indicator_snapshots(self.db)
@@ -73,21 +84,20 @@ class RefreshOrchestrator:
         client = HttpClient(timeout_seconds=self.settings.http_timeout_seconds)
         results: list[CollectorResult] = []
 
-        # Always refresh structured fundamentals first
-        results.append(
-            collect_ai_compute(
-                client,
-                self.settings.fundamentals_path,
-                enable_live=allow_live and scope in {"all", "ai_compute"},
-            )
+        # Always refresh and reconcile structured fundamentals first
+        ai_res = collect_ai_compute(
+            client,
+            self.settings.fundamentals_path,
+            enable_live=allow_live and scope in {"all", "ai_compute"},
         )
+        results.append(ai_res)
 
         if allow_live:
             if scope in {"all", "macro", "markets"}:
                 results.append(collect_fred(client))
             if scope in {"all", "markets", "ai_compute"}:
                 results.append(collect_yahoo(client))
-            if scope in {"all", "ashare", "ai_compute", "macro"}:
+            if scope in {"all", "ashare", "ai_compute", "macro", "markets"}:
                 results.append(collect_eastmoney(client))
 
         live_codes: set[str] = set()
@@ -95,14 +105,41 @@ class RefreshOrchestrator:
         errors: dict[str, dict[str, str]] = {}
 
         for res in results:
-            if res.records:
-                self.db.upsert_observations(res.records)
+            sync_codes = set(res.structured_indicators) if res.source_group == "ai_compute" else None
+            if res.records or sync_codes:
+                self.db.upsert_observations(res.records, sync_structured_codes=sync_codes)
             live_codes.update(res.live_indicators)
             structured_codes.update(res.structured_indicators)
             if res.errors:
                 errors[res.source_group] = res.errors
 
+        # Cross-source fallbacks when primary sources fail
+        if allow_live and scope in {"all", "markets"}:
+            if "us_10y_yield" not in live_codes:
+                fb_us10 = collect_yahoo_us10y_fallback(client)
+                if fb_us10.records:
+                    self.db.upsert_observations(fb_us10.records)
+                    live_codes.update(fb_us10.live_indicators)
+                    if "fred" in errors:
+                        errors["fred"].pop("us_10y_yield", None)
+                elif fb_us10.errors:
+                    errors[fb_us10.source_group] = fb_us10.errors
+
+            if "vix" not in live_codes:
+                fb_vix = collect_fred_vix_fallback(client)
+                if fb_vix.records:
+                    self.db.upsert_observations(fb_vix.records)
+                    live_codes.update(fb_vix.live_indicators)
+                    if "yahoo" in errors:
+                        errors["yahoo"].pop("vix", None)
+                elif fb_vix.errors:
+                    errors[fb_vix.source_group] = fb_vix.errors
+
+        # Clean empty error groups after fallbacks recover failed primary indicators
+        errors = {k: v for k, v in errors.items() if v}
+
         recompute_cross_source_derived(self.db)
+        save_snapshot_history(self.db.get_all_series_map(), self.snapshot_archive_path)
         snapshots = build_indicator_snapshots(self.db)
         alerts = generate_alerts(snapshots)
         self.db.replace_alerts(alerts)

@@ -106,6 +106,12 @@ class MarketMonitorTests(unittest.TestCase):
             "private_credit_bdc",
         ):
             self.assertIn(required, codes)
+        sub_counts: dict[tuple[str, str], int] = {}
+        for spec in INDICATORS:
+            key = (spec.category, spec.sub_category)
+            sub_counts[key] = sub_counts.get(key, 0) + 1
+        for (cat, sub), cnt in sub_counts.items():
+            self.assertGreaterEqual(cnt, 2, f"Sub-category {cat}/{sub} has only {cnt} indicator")
 
     def test_overview_and_crisis_escalation_matrix(self) -> None:
         resp = self._get("/api/overview")
@@ -124,9 +130,9 @@ class MarketMonitorTests(unittest.TestCase):
         db: Database = self.app.state.db
         db.upsert_observations(
             [
-                {"indicator_code": "us_hy_oas", "obs_date": "2026-12-12", "value": 520.0, "source_status": "live"},
-                {"indicator_code": "gpu_h100_hourly", "obs_date": "2026-12-12", "value": 1.45, "source_status": "live"},
-                {"indicator_code": "kbw_spx_rel_1m", "obs_date": "2026-12-12", "value": -8.2, "source_status": "live"},
+                {"indicator_code": "us_hy_oas", "obs_date": "2027-01-15", "value": 520.0, "source_status": "live"},
+                {"indicator_code": "gpu_h100_hourly", "obs_date": "2027-01-15", "value": 1.45, "source_status": "live"},
+                {"indicator_code": "kbw_spx_rel_1m", "obs_date": "2027-01-15", "value": -8.2, "source_status": "live"},
             ]
         )
         snaps = build_indicator_snapshots(db)
@@ -158,6 +164,187 @@ class MarketMonitorTests(unittest.TestCase):
         self.assertAlmostEqual(latest["value"], 2.46, places=2)
         self.assertEqual(latest["extra"]["regime"], "疑似强力护盘托底")
 
+    def test_csindex_pe_and_market_breadth_parsers(self) -> None:
+        from backend.app.collectors.eastmoney import (
+            parse_csindex_pe_payload,
+            parse_market_breadth_payload,
+        )
+
+        pe_payload = {
+            "code": "200",
+            "data": [
+                {"tradeDate": "20261223", "peg": "12.84"},
+                {"tradeDate": "2026-12-24", "peg": 12.91},
+                {"tradeDate": "20261225", "peg": "-"},
+            ],
+        }
+        pts = parse_csindex_pe_payload(pe_payload)
+        self.assertEqual(pts, [("2026-12-23", 12.84), ("2026-12-24", 12.91)])
+        self.assertEqual(parse_csindex_pe_payload({"code": "500", "data": pe_payload["data"]}), [])
+
+        breadth_payload = {
+            "data": {
+                "diff": [
+                    {"f12": "000001", "f104": 1500, "f105": 700, "f106": 100},
+                    {"f12": "399001", "f104": 1800, "f105": 1100, "f106": 100},
+                ]
+            }
+        }
+        breadth = parse_market_breadth_payload(breadth_payload)
+        self.assertIsNotNone(breadth)
+        self.assertEqual(breadth["up_count"], 3300)
+        self.assertEqual(breadth["total_count"], 5300)
+        self.assertAlmostEqual(breadth["up_ratio"], round(3300 / 5300 * 100, 1), places=1)
+
+    def test_equal_weight_fixed_anchor_prevents_rolling_drift(self) -> None:
+        from backend.app.collectors.eastmoney import _build_equal_weight_from_klines
+        from backend.app.collectors.yahoo import _build_equal_weight_index
+
+        dates_full = [f"2025-05-{d:02d}" for d in range(10, 31)] + [
+            f"2025-06-{d:02d}" for d in range(2, 25)
+        ]
+        dates_trimmed = dates_full[10:]  # simulates rolling window shifting forward
+
+        s1_full = {dt: 100.0 + i * 1.5 for i, dt in enumerate(dates_full)}
+        s2_full = {dt: 50.0 + i * 0.8 for i, dt in enumerate(dates_full)}
+        s1_trim = {dt: s1_full[dt] for dt in dates_trimmed}
+        s2_trim = {dt: s2_full[dt] for dt in dates_trimmed}
+
+        idx_full, base_full = _build_equal_weight_index([s1_full, s2_full], anchor_date="2025-06-02")
+        idx_trim, base_trim = _build_equal_weight_index([s1_trim, s2_trim], anchor_date="2025-06-02")
+        self.assertEqual(base_full, "2025-06-02")
+        self.assertEqual(base_trim, "2025-06-02")
+        self.assertEqual(idx_full[-1], idx_trim[-1])
+
+        k_full = {
+            "a": [{"date": dt, "close": s1_full[dt]} for dt in dates_full],
+            "b": [{"date": dt, "close": s2_full[dt]} for dt in dates_full],
+        }
+        k_trim = {
+            "a": [{"date": dt, "close": s1_trim[dt]} for dt in dates_trimmed],
+            "b": [{"date": dt, "close": s2_trim[dt]} for dt in dates_trimmed],
+        }
+        em_full, em_base_full = _build_equal_weight_from_klines(k_full, anchor_date="2025-06-02")
+        em_trim, em_base_trim = _build_equal_weight_from_klines(k_trim, anchor_date="2025-06-02")
+        self.assertEqual(em_base_full, "2025-06-02")
+        self.assertEqual(em_base_trim, "2025-06-02")
+        self.assertEqual(em_full[-1], em_trim[-1])
+
+    def test_cross_source_erp_status_and_holiday_lag_alignment(self) -> None:
+        from backend.app.collectors.composite import recompute_cross_source_derived
+
+        isolated_db = Database(Path(self.tmp.name) / "erp_test.db")
+        # 1. Live CN10Y + Seed PE must NOT falsely mark ERP as live
+        isolated_db.upsert_observations(
+            [
+                {"indicator_code": "cn_10y_yield", "obs_date": "2026-12-20", "value": 1.75, "source_status": "live"},
+                {"indicator_code": "csi300_pe_ttm", "obs_date": "2026-12-20", "value": 12.5, "source_status": "seed"},
+            ]
+        )
+        recompute_cross_source_derived(isolated_db)
+        erp_pts = isolated_db.get_series("ashare_erp")
+        self.assertEqual(len(erp_pts), 1)
+        self.assertEqual(erp_pts[-1]["source_status"], "seed")
+
+        # 2. Live PE (T-1 lag) + Live CN10Y aligns within 5-day window and marks ERP live
+        isolated_db.upsert_observations(
+            [
+                {"indicator_code": "cn_10y_yield", "obs_date": "2026-12-24", "value": 1.72, "source_status": "live"},
+                {"indicator_code": "csi300_pe_ttm", "obs_date": "2026-12-23", "value": 12.5, "source_status": "live"},
+            ]
+        )
+        recompute_cross_source_derived(isolated_db)
+        erp_pts = isolated_db.get_series("ashare_erp")
+        self.assertEqual(erp_pts[-1]["date"], "2026-12-24")
+        self.assertEqual(erp_pts[-1]["source_status"], "live")
+        self.assertAlmostEqual(erp_pts[-1]["value"], round(100.0 / 12.5 - 1.72, 2), places=2)
+
+    def test_structured_json_reconciliation_and_snapshot_archive(self) -> None:
+        from backend.app.collectors.ai_compute import (
+            load_snapshot_history,
+            save_snapshot_history,
+            select_flagship_completion_prices,
+        )
+
+        isolated_db = Database(Path(self.tmp.name) / "sync_test.db")
+        # Seed + initial structured rows
+        isolated_db.upsert_observations(
+            [
+                {"indicator_code": "cn_tsf_yoy", "obs_date": "2026-10-28", "value": 8.6, "source_status": "seed"},
+                {"indicator_code": "cn_tsf_yoy", "obs_date": "2026-10-31", "value": 7.2, "source_status": "structured"},
+                {"indicator_code": "cn_tsf_yoy", "obs_date": "2026-11-30", "value": 7.0, "source_status": "structured"},
+            ],
+            sync_structured_codes={"cn_tsf_yoy"},
+        )
+        # Reconcile after removing 2026-10-31 from JSON
+        isolated_db.upsert_observations(
+            [
+                {"indicator_code": "cn_tsf_yoy", "obs_date": "2026-11-30", "value": 7.1, "source_status": "structured"},
+            ],
+            sync_structured_codes={"cn_tsf_yoy"},
+        )
+        pts = isolated_db.get_series("cn_tsf_yoy")
+        self.assertEqual([(p["date"], p["value"]) for p in pts], [("2026-11-30", 7.1)])
+
+        # Snapshot archive round-trip for single-point daily live series
+        isolated_db.upsert_observations(
+            [
+                {"indicator_code": "llm_token_cost_idx", "obs_date": "2026-12-24", "value": 5.8, "source_status": "live"},
+                {"indicator_code": "ashare_up_ratio", "obs_date": "2026-12-24", "value": 64.2, "source_status": "live"},
+            ]
+        )
+        archive_path = Path(self.tmp.name) / "snapshot_history.json"
+        save_snapshot_history(isolated_db.get_all_series_map(), archive_path)
+        restored = load_snapshot_history(archive_path)
+        self.assertEqual(len(restored), 2)
+        self.assertEqual({r["indicator_code"] for r in restored}, {"llm_token_cost_idx", "ashare_up_ratio"})
+
+        # Flagship LLM selector excludes mini/flash/free variants
+        models = [
+            {"id": "openai/gpt-4o", "pricing": {"completion": "0.00001"}},
+            {"id": "openai/gpt-4o-mini", "pricing": {"completion": "0.0000006"}},
+            {"id": "anthropic/claude-sonnet-4", "pricing": {"completion": "0.000015"}},
+            {"id": "deepseek/deepseek-r1:free", "pricing": {"completion": "0"}},
+            {"id": "google/gemini-2.5-pro", "pricing": {"completion": "0.00001"}},
+        ]
+        prices, sampled = select_flagship_completion_prices(models)
+        self.assertEqual(len(prices), 3)
+        self.assertNotIn("openai/gpt-4o-mini", sampled)
+        self.assertNotIn("deepseek/deepseek-r1:free", sampled)
+
+    def test_dual_source_fallbacks_and_dynamic_capex_labels(self) -> None:
+        from backend.app.collectors.composite import _format_quarter_label, _next_year_label
+        from backend.app.collectors.fred import collect_fred_vix_fallback
+        from backend.app.collectors.yahoo import collect_yahoo_us10y_fallback
+
+        class _FakeClient:
+            def get_text(self, url: str, headers=None) -> str:
+                return "DATE,VIXCLS\n2026-12-23,18.4\n2026-12-24,19.1\n"
+
+            def get_json(self, url: str, headers=None) -> dict:
+                return {
+                    "chart": {
+                        "result": [
+                            {
+                                "timestamp": [1798070400, 1798156800],
+                                "indicators": {"quote": [{"close": [42.5, 43.1]}]},
+                            }
+                        ]
+                    }
+                }
+
+        fake = _FakeClient()
+        fb_vix = collect_fred_vix_fallback(fake)  # type: ignore[arg-type]
+        self.assertIn("vix", fb_vix.live_indicators)
+        self.assertEqual(fb_vix.records[-1]["value"], 19.1)
+
+        fb_us10 = collect_yahoo_us10y_fallback(fake)  # type: ignore[arg-type]
+        self.assertIn("us_10y_yield", fb_us10.live_indicators)
+        self.assertAlmostEqual(fb_us10.records[-1]["value"], 4.31, places=2)
+
+        self.assertEqual(_format_quarter_label("2026-12-31"), "2026Q4")
+        self.assertEqual(_next_year_label("2026-12-31"), "2027 年")
+
     def test_indicators_history_and_filtering(self) -> None:
         res_all = self._get("/api/indicators")
         self.assertEqual(res_all.status, 200)
@@ -184,7 +371,7 @@ class MarketMonitorTests(unittest.TestCase):
         self.assertEqual(ref.status, 200)
         ref_data = json.loads(ref.data.decode("utf-8"))
         self.assertFalse(ref_data["skipped"])
-        self.assertGreaterEqual(ref_data["structured_count"], 5)
+        self.assertGreaterEqual(ref_data["structured_count"], 6)
 
         runs = self._get("/api/jobs/runs")
         self.assertEqual(runs.status, 200)

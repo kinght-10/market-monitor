@@ -221,6 +221,45 @@ function renderSectorConclusion(catId) {
   `;
 }
 
+function packSubGroupsIntoRows(subGroups) {
+  const rows = [];
+  let currentRow = [];
+  let currentCols = 0;
+
+  for (const [subName, subItems] of subGroups.entries()) {
+    const count = subItems.length;
+    if (count >= 4) {
+      if (currentRow.length) {
+        rows.push({ groups: currentRow, totalCols: currentCols });
+        currentRow = [];
+        currentCols = 0;
+      }
+      rows.push({
+        groups: [{ name: subName, items: subItems, span: 4 }],
+        totalCols: 4,
+      });
+    } else if (currentCols + count <= 4) {
+      currentRow.push({ name: subName, items: subItems, span: count });
+      currentCols += count;
+      if (currentCols === 4) {
+        rows.push({ groups: currentRow, totalCols: 4 });
+        currentRow = [];
+        currentCols = 0;
+      }
+    } else {
+      if (currentRow.length) {
+        rows.push({ groups: currentRow, totalCols: currentCols });
+      }
+      currentRow = [{ name: subName, items: subItems, span: count }];
+      currentCols = count;
+    }
+  }
+  if (currentRow.length) {
+    rows.push({ groups: currentRow, totalCols: currentCols });
+  }
+  return rows;
+}
+
 function renderIndicatorsView() {
   const kw = state.q.trim().toLowerCase();
   let items = state.indicators;
@@ -265,13 +304,32 @@ function renderIndicatorsView() {
       subGroups.get(item.sub_category).push(item);
     }
 
-    let subHtml = "";
-    for (const [subName, subItems] of subGroups.entries()) {
-      subHtml += `
-        <div class="subcat-label">${subName}</div>
-        <div class="cards-grid">${subItems.map(renderIndicatorCard).join("")}</div>
-      `;
-    }
+    const packedRows = packSubGroupsIntoRows(subGroups);
+    const subHtml = packedRows
+      .map((row) => {
+        const singleCls = row.totalCols === 1 ? " is-single-row" : "";
+        const groupsHtml = row.groups
+          .map(
+            (g) => `
+              <section class="subgroup-section" data-span="${g.span}" style="--span:${g.span}">
+                <div class="subcat-label">
+                  <span>${g.name}</span>
+                  <span class="subcat-count">${g.items.length}</span>
+                </div>
+                <div class="cards-grid" data-cols="${g.span}" style="--cols:${g.span}">
+                  ${g.items.map(renderIndicatorCard).join("")}
+                </div>
+              </section>
+            `
+          )
+          .join("");
+        return `
+          <div class="subgroups-row${singleCls}" data-row-cols="${row.totalCols}" style="--row-cols:${row.totalCols}">
+            ${groupsHtml}
+          </div>
+        `;
+      })
+      .join("");
 
     htmlParts.push(`
       <div class="category-block">
@@ -282,7 +340,7 @@ function renderIndicatorsView() {
           </div>
         </div>
         ${!kw && !state.alertsOnly ? renderSectorConclusion(catId) : ""}
-        ${subHtml}
+        <div class="subgroups-stack">${subHtml}</div>
       </div>
     `);
   }

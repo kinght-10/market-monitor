@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .base import CollectorResult, HttpClient
 
@@ -27,11 +27,39 @@ def _parse_fred_csv(text: str) -> list[tuple[str, float]]:
     return rows
 
 
+def collect_fred_vix_fallback(
+    client: HttpClient, lookback_days: int = 560
+) -> CollectorResult:
+    """Fallback CBOE VIX via FRED VIXCLS when Eastmoney and Yahoo Finance fail."""
+    res = CollectorResult(source_group="fred_fallback")
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    try:
+        url = FRED_CSV_URL.format(series_id="VIXCLS", cosd=cutoff)
+        parsed = _parse_fred_csv(client.get_text(url))
+        filtered = [(d, v) for d, v in parsed if d >= cutoff and v > 0]
+        if filtered:
+            for dt, val in filtered:
+                res.records.append(
+                    {
+                        "indicator_code": "vix",
+                        "obs_date": dt,
+                        "value": round(val, 2),
+                        "source_status": "live",
+                        "extra": {"fallback_source": "FRED VIXCLS"},
+                    }
+                )
+            res.live_indicators.append("vix")
+    except Exception as exc:
+        res.errors["vix"] = str(exc)
+    return res
+
+
 def collect_fred(client: HttpClient, lookback_days: int = 560) -> CollectorResult:
     """Fetch free public FRED CSV series without requiring any API key."""
     res = CollectorResult(source_group="fred")
-    cutoff = (datetime.utcnow() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-    yoy_cosd = (datetime.utcnow() - timedelta(days=lookback_days + 400)).strftime("%Y-%m-%d")
+    now_utc = datetime.now(timezone.utc)
+    cutoff = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    yoy_cosd = (now_utc - timedelta(days=lookback_days + 400)).strftime("%Y-%m-%d")
 
     direct_specs: list[tuple[str, str, float]] = [
         ("DGS10", "us_10y_yield", 1.0),

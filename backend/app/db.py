@@ -159,18 +159,48 @@ class Database:
         self,
         records: list[dict[str, Any]],
         overwrite_seed_only: bool = False,
+        sync_structured_codes: set[str] | None = None,
     ) -> int:
-        if not records:
+        if not records and not sync_structured_codes:
             return 0
         now_iso = datetime.now(timezone.utc).isoformat()
         written = 0
         live_dates_by_code: dict[str, list[str]] = {}
+        structured_dates_by_code: dict[str, set[str]] = {}
         for rec in records:
             code = rec.get("indicator_code")
-            if rec.get("source_status") == "live" and code in INDICATOR_MAP:
-                live_dates_by_code.setdefault(code, []).append(str(rec["obs_date"])[:10])
+            if code not in INDICATOR_MAP:
+                continue
+            obs_date = str(rec["obs_date"])[:10]
+            src = rec.get("source_status", "live")
+            if src == "live":
+                live_dates_by_code.setdefault(code, []).append(obs_date)
+            elif src == "structured":
+                structured_dates_by_code.setdefault(code, set()).add(obs_date)
 
         with self.connect() as conn:
+            # Reconcile structured fundamentals: drop obsolete seed/structured rows when JSON changes
+            if sync_structured_codes:
+                for code in sync_structured_codes:
+                    if code not in INDICATOR_MAP:
+                        continue
+                    valid_dates = structured_dates_by_code.get(code, set())
+                    conn.execute(
+                        "DELETE FROM observations WHERE indicator_code=? AND source_status='seed'",
+                        (code,),
+                    )
+                    if valid_dates:
+                        placeholders = ",".join("?" for _ in valid_dates)
+                        conn.execute(
+                            f"DELETE FROM observations WHERE indicator_code=? AND source_status='structured' AND obs_date NOT IN ({placeholders})",
+                            (code, *sorted(valid_dates)),
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM observations WHERE indicator_code=? AND source_status='structured'",
+                            (code,),
+                        )
+
             for code, dates in live_dates_by_code.items():
                 if len(dates) >= 10:
                     conn.execute(

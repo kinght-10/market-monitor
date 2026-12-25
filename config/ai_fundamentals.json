@@ -1,7 +1,45 @@
 {
   "updated_at": "2026-12-25",
-  "notes": "结构化追踪季度/月度基本面及非免费直连信用读数，用户可直接维护更新或通过脚本追加，服务端支持热读取。",
+  "notes": "结构化追踪季度/月度基本面及非免费直连信用读数，用户可直接维护更新或通过脚本追加，服务端支持热读取与自动清理已删旧日期。",
+  "llm_flagship_keywords": [
+    "claude-3.5-sonnet",
+    "claude-3.7",
+    "claude-sonnet-4",
+    "claude-opus-4",
+    "gpt-4o",
+    "gpt-4.5",
+    "gpt-5",
+    "openai/o1",
+    "openai/o3",
+    "openai/o4",
+    "gemini-2.0-pro",
+    "gemini-2.5-pro",
+    "gemini-3",
+    "deepseek-r1",
+    "deepseek-v3",
+    "grok-3",
+    "grok-4"
+  ],
   "series": {
+    "cn_tsf_yoy": {
+      "source": "中国人民银行月度金融统计数据报告 (社会融资规模存量同比)",
+      "guidance_note": "央行月度口径：2026年11月末社融存量470.67万亿元，同比+7.0%（较前月回落0.2pct），政府债券为主要支撑，私人信贷偏弱。",
+      "observations": [
+        {"date": "2025-11-30", "value": 8.5, "extra": {"stock_trillion_rmb": 440.07}},
+        {"date": "2025-12-31", "value": 8.3},
+        {"date": "2026-01-31", "value": 8.2, "extra": {"stock_trillion_rmb": 449.11}},
+        {"date": "2026-02-28", "value": 8.2, "extra": {"stock_trillion_rmb": 451.40}},
+        {"date": "2026-03-31", "value": 7.9},
+        {"date": "2026-04-30", "value": 7.8, "extra": {"stock_trillion_rmb": 456.89}},
+        {"date": "2026-05-31", "value": 7.7, "extra": {"stock_trillion_rmb": 458.81}},
+        {"date": "2026-06-30", "value": 7.4, "extra": {"stock_trillion_rmb": 462.06}},
+        {"date": "2026-07-31", "value": 7.4, "extra": {"stock_trillion_rmb": 463.27}},
+        {"date": "2026-08-31", "value": 7.2, "extra": {"stock_trillion_rmb": 464.80}},
+        {"date": "2026-09-30", "value": 7.1, "extra": {"stock_trillion_rmb": 468.17}},
+        {"date": "2026-10-31", "value": 7.2, "extra": {"stock_trillion_rmb": 469.16}},
+        {"date": "2026-11-30", "value": 7.0, "extra": {"stock_trillion_rmb": 470.67, "source_tier": "T1", "source_name": "中国人民银行官网"}}
+      ]
+    },
     "hyperscaler_capex": {
       "source": "SEC 10-Q / 财报电话会 (MSFT/GOOGL/AMZN/META)",
       "guidance_note": "2026全年指引：AMZN ~220B、GOOGL 180-205B、MSFT ~170B、META 135-145B；Q3合计约201.9B (+20% QoQ)，2027指引偏扩张。",

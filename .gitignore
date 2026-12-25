@@ -6,5 +6,6 @@ venv/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/snapshot_history.json
 dist/
 .DS_Store

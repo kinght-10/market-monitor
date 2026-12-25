@@ -28,40 +28,94 @@ def _percentile(values: list[float], current: float) -> float:
     return round((less_or_eq / len(values)) * 100.0, 1)
 
 
+def _format_quarter_label(obs_date: str | None) -> str:
+    if not obs_date or len(obs_date) < 7:
+        return "最新季度"
+    try:
+        year = int(obs_date[:4])
+        month = int(obs_date[5:7])
+        quarter = (month - 1) // 3 + 1
+        return f"{year}Q{quarter}"
+    except ValueError:
+        return "最新季度"
+
+
+def _next_year_label(obs_date: str | None) -> str:
+    if not obs_date or len(obs_date) < 4:
+        return "下一年度"
+    try:
+        return f"{int(obs_date[:4]) + 1} 年"
+    except ValueError:
+        return "下一年度"
+
+
+def _combine_source_status(src_a: str, src_b: str) -> str:
+    if src_a == "live" and src_b == "live":
+        return "live"
+    if src_a in {"live", "structured"} and src_b in {"live", "structured"}:
+        return "structured"
+    return "seed"
+
+
+def _align_series_pair(
+    series_a: list[dict[str, Any]],
+    series_b: list[dict[str, Any]],
+    max_lag_days: int = 5,
+) -> list[tuple[str, float, str, float, str]]:
+    """Align two time series by date, allowing up to max_lag_days carry-forward for holiday/T-1 lags."""
+    if not series_a or not series_b:
+        return []
+    map_a = {p["date"]: (p["value"], p["source_status"], datetime.strptime(p["date"], "%Y-%m-%d")) for p in series_a}
+    map_b = {p["date"]: (p["value"], p["source_status"], datetime.strptime(p["date"], "%Y-%m-%d")) for p in series_b}
+    all_dates = sorted(set(map_a.keys()) | set(map_b.keys()))
+
+    last_a: tuple[float, str, datetime] | None = None
+    last_b: tuple[float, str, datetime] | None = None
+    aligned: list[tuple[str, float, str, float, str]] = []
+
+    for dt in all_dates:
+        cur_dt = datetime.strptime(dt, "%Y-%m-%d")
+        if dt in map_a:
+            last_a = map_a[dt]
+        if dt in map_b:
+            last_b = map_b[dt]
+        if last_a is None or last_b is None:
+            continue
+        lag_a = (cur_dt - last_a[2]).days
+        lag_b = (cur_dt - last_b[2]).days
+        if 0 <= lag_a <= max_lag_days and 0 <= lag_b <= max_lag_days:
+            aligned.append((dt, last_a[0], last_a[1], last_b[0], last_b[1]))
+    return aligned
+
+
 def recompute_cross_source_derived(db: Database) -> list[dict[str, Any]]:
     """Recompute derived indicators that combine data from different upstream sources."""
     series_map = db.get_all_series_map()
     derived_records: list[dict[str, Any]] = []
 
     # 1. CN-US 10Y spread (bp)
-    cn10 = {p["date"]: (p["value"], p["source_status"]) for p in series_map.get("cn_10y_yield", [])}
-    us10 = {p["date"]: (p["value"], p["source_status"]) for p in series_map.get("us_10y_yield", [])}
-    for dt in sorted(set(cn10.keys()) & set(us10.keys())):
-        c_val, c_src = cn10[dt]
-        u_val, u_src = us10[dt]
-        status = "live" if (c_src == "live" or u_src == "live") else "seed"
+    cn10_series = series_map.get("cn_10y_yield", [])
+    us10_series = series_map.get("us_10y_yield", [])
+    for dt, c_val, c_src, u_val, u_src in _align_series_pair(cn10_series, us10_series):
         derived_records.append(
             {
                 "indicator_code": "cn_us_10y_spread",
                 "obs_date": dt,
                 "value": round((c_val - u_val) * 100.0, 0),
-                "source_status": status,
+                "source_status": _combine_source_status(c_src, u_src),
             }
         )
 
     # 2. A-share ERP = 100 / CSI300_PE - CN10Y (%)
-    pe_map = {p["date"]: (p["value"], p["source_status"]) for p in series_map.get("csi300_pe_ttm", [])}
-    for dt in sorted(set(pe_map.keys()) & set(cn10.keys())):
-        p_val, p_src = pe_map[dt]
-        c_val, c_src = cn10[dt]
+    pe_series = series_map.get("csi300_pe_ttm", [])
+    for dt, p_val, p_src, c_val, c_src in _align_series_pair(pe_series, cn10_series):
         if p_val > 0:
-            status = "live" if (p_src == "live" or c_src == "live") else "seed"
             derived_records.append(
                 {
                     "indicator_code": "ashare_erp",
                     "obs_date": dt,
                     "value": round((100.0 / p_val) - c_val, 2),
-                    "source_status": status,
+                    "source_status": _combine_source_status(p_src, c_src),
                 }
             )
 
@@ -375,28 +429,47 @@ def build_crisis_monitor(snapshots: dict[str, dict[str, Any]]) -> dict[str, Any]
         },
     ]
 
+    capex_date = _snap("hyperscaler_capex").get("latest_date")
+    capex_q = _format_quarter_label(capex_date)
+    entity_ok = capex >= 150 and krtw > 10
+    vix_val = _val("vix")
+    wealth_stress = vix_val >= 25 or claims >= 250 or sahm >= 0.3
+
+    if triggered_count >= 2:
+        credit_detail = (
+            f"CoreWeave CDS {cw:.0f}bp 与广谱指标共振（HY OAS {hy:.0f}bp、BDC 指数 {bdc:.1f}、银行相对强弱 {kbw:+.1f}pct），信用传染风险显著升温。"
+        )
+    elif cw >= 1000:
+        credit_detail = (
+            f"CoreWeave CDS {cw:.0f}bp 亮红灯，但 HY OAS {hy:.0f}bp、BDC 指数 {bdc:.1f}、银行相对强弱 {kbw:+.1f}pct 尚未共振。"
+        )
+    else:
+        credit_detail = (
+            f"CoreWeave CDS {cw:.0f}bp、HY OAS {hy:.0f}bp、BDC 指数 {bdc:.1f}、银行相对强弱 {kbw:+.1f}pct 均处于可控区间。"
+        )
+
     # 3 Transmission Channels health
     channels = [
         {
             "id": "entity",
             "name": "通道 1：实体资本开支与供应链",
-            "risk_level": "低" if (capex >= 150 and krtw > 10) else "中",
-            "status": "normal" if (capex >= 150 and krtw > 10) else "warning",
-            "detail": f"四大云厂 Q3 Capex ${capex:.1f}B，韩台出口同比 {krtw:+.1f}%，实体订单仍强。",
+            "risk_level": "低" if entity_ok else "中",
+            "status": "normal" if entity_ok else "warning",
+            "detail": f"四大云厂 {capex_q} Capex ${capex:.1f}B，韩台出口同比 {krtw:+.1f}%，{'实体订单仍强' if entity_ok else '实体动能出现降温信号'}。",
         },
         {
             "id": "wealth",
             "name": "通道 2：权益财富效应与就业",
-            "risk_level": "中" if _val("vix") >= 22 or claims >= 240 else "低",
-            "status": "warning" if (_val("vix") >= 25 or claims >= 250 or sahm >= 0.3) else "normal",
-            "detail": f"VIX {_val('vix'):.1f}，初请4W均值 {claims:.1f}k，萨姆规则 {sahm:.2f}，消费就业韧性尚存。",
+            "risk_level": "高" if (claims >= 300 or sahm >= 0.5) else ("中" if vix_val >= 22 or claims >= 240 else "低"),
+            "status": "critical" if (claims >= 300 or sahm >= 0.5) else ("warning" if wealth_stress else "normal"),
+            "detail": f"VIX {vix_val:.1f}，初请4W均值 {claims:.1f}k，萨姆规则 {sahm:.2f}，{'就业或波动率压力已显现' if wealth_stress else '消费就业韧性尚存'}。",
         },
         {
             "id": "credit",
             "name": "通道 3：信用与银行传染（危机分水岭）",
             "risk_level": "高（局部红灯）" if cw >= 1000 and triggered_count <= 1 else ("极高" if triggered_count >= 2 else "低"),
             "status": "critical" if triggered_count >= 2 else ("warning" if cw >= 1000 or bdc < 92 else "normal"),
-            "detail": f"CoreWeave CDS {cw:.0f}bp 亮红灯，但 HY OAS {hy:.0f}bp、BDC 指数 {bdc:.1f}、银行相对强弱 {kbw:+.1f}pct 尚未共振。",
+            "detail": credit_detail,
         },
     ]
 
@@ -711,12 +784,15 @@ def build_section_conclusions(
         ai_badge = "高景气扩张 · 信用稳健"
         ai_headline = f"云厂 Capex ${capex:.1f}B 与台积电 +{tsmc:.1f}% 共振扩张，海内外算力板块与现货租价均维持健康。"
 
+    capex_date = _snap("hyperscaler_capex").get("latest_date")
+    capex_q = _format_quarter_label(capex_date)
+    next_yr = _next_year_label(capex_date)
     ai_bullets = [
-        f"需求与供给硬核验证：北美四大云厂季度 Capex 合计 ${capex:.1f}B，台积电月度营收同比 +{tsmc:.1f}%，上游晶圆与算力资本开支尚未转向。",
+        f"需求与供给硬核验证：北美四大云厂 {capex_q} Capex 合计 ${capex:.1f}B，台积电月度营收同比 +{tsmc:.1f}%，上游晶圆与算力资本开支尚未转向。",
         f"海内外资本市场映射：费城半导体 SOX {sox:.1f}、NVDA ${nvda:.2f}、海外算力篮子 {us_ai:.1f}；A股光模块/CPO 指数 {cpo:.1f}，国产算力指数 {dom_ai:.1f}。",
-        f"现货价格与信用链条：H100 租价 ${h100:.2f}/hr（远离 $1.5 违约线），旗舰 LLM 输出成本 ${token:.2f}/1M tok；CoreWeave 5Y CDS {cw:.0f}bp（{'已处 >1000bp 困境债红灯区，警惕向私募信贷外溢' if cw >= 1000 else '信用利差受控'}）。",
+        f"现货价格与信用链条：H100 租价 ${h100:.2f}/hr（{'远离 $1.5 违约线' if h100 >= 2.0 else '接近预警/违约敏感区'}），旗舰 LLM 输出成本 ${token:.2f}/1M tok；CoreWeave 5Y CDS {cw:.0f}bp（{'已处 >1000bp 困境债红灯区，警惕向私募信贷外溢' if cw >= 1000 else '信用利差受控'}）。",
     ]
-    ai_watch = "核心盯盘：下一季四大云厂 2027 年 Capex 指引措辞、CoreWeave 违约/重组动向是否扩散至甲骨文/私募信贷，以及 H100 租价是否守住 $2.0/hr。"
+    ai_watch = f"核心盯盘：下一季四大云厂 {next_yr} Capex 指引措辞、CoreWeave 违约/重组动向是否扩散至甲骨文/私募信贷，以及 H100 租价是否守住 $2.0/hr。"
 
     return {
         "macro": {

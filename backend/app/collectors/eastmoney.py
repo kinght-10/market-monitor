@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .base import CollectorResult, HttpClient
@@ -11,10 +12,19 @@ EM_KLINE_URL = (
     "&klt=101&fqt=1&end=20500101&lmt={limit}"
 )
 
-EM_BREADTH_URL = (
-    "https://push2.eastmoney.com/api/qt/clist/get"
-    "?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f12,f3"
+# Breadth counts (f104=up, f105=down, f106=flat) must use ulist.np; stock/get returns '-' for indices
+EM_MARKET_BREADTH_URL = (
+    "https://push2.eastmoney.com/api/qt/ulist.np/get"
+    "?fltt=2&invt=2&secids=1.000001,0.399001"
+    "&fields=f12,f14,f104,f105,f106&ut=fa5fd1943c7b386f172d6893dbfba10b"
 )
+
+CSINDEX_PERF_URL = (
+    "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+    "?indexCode={index_code}&startDate={start_date}&endDate={end_date}"
+)
+
+DEFAULT_BASKET_ANCHOR_DATE = "2025-06-02"
 
 # 7 core National Team broad-based ETFs (CSI300 x4, SSE50, CSI500, CSI1000)
 NATIONAL_TEAM_ETFS: list[tuple[str, str]] = [
@@ -29,6 +39,76 @@ NATIONAL_TEAM_ETFS: list[tuple[str, str]] = [
 
 CPO_BASKET_STOCKS: list[str] = ["0.300308", "0.300502", "0.300394"]
 DOMESTIC_AI_STOCKS: list[str] = ["1.688041", "1.688256", "1.603019", "0.000977"]
+
+
+def _normalize_date(raw: Any) -> str | None:
+    s = str(raw or "").strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return s[:10]
+    return None
+
+
+def parse_csindex_pe_payload(payload: dict[str, Any]) -> list[tuple[str, float]]:
+    """Parse CSIndex official index-perf JSON into sorted (YYYY-MM-DD, pe_ttm) pairs."""
+    if not isinstance(payload, dict):
+        return []
+    code_val = payload.get("code")
+    if code_val is not None and str(code_val) != "200":
+        return []
+    rows = payload.get("data") or []
+    by_date: dict[str, float] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        dt = _normalize_date(row.get("tradeDate"))
+        peg = row.get("peg")
+        if not dt or peg in (None, "", "-"):
+            continue
+        try:
+            val = float(peg)
+            if 3.0 <= val <= 100.0:
+                by_date[dt] = round(val, 2)
+        except (TypeError, ValueError):
+            continue
+    return sorted(by_date.items())
+
+
+def parse_market_breadth_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Parse Eastmoney ulist.np Shanghai+Shenzhen up/down/flat counts."""
+    diff = ((payload.get("data") or {}).get("diff")) or []
+    if isinstance(diff, dict):
+        diff = list(diff.values())
+    up_total = 0
+    down_total = 0
+    flat_total = 0
+    valid_markets = 0
+    for row in diff:
+        if not isinstance(row, dict):
+            continue
+        try:
+            u = int(row.get("f104"))
+            d = int(row.get("f105"))
+            f = int(row.get("f106") or 0)
+        except (TypeError, ValueError):
+            continue
+        if u < 0 or d < 0 or f < 0 or (u + d + f) <= 0:
+            continue
+        up_total += u
+        down_total += d
+        flat_total += f
+        valid_markets += 1
+    total = up_total + down_total + flat_total
+    if valid_markets == 0 or total <= 0:
+        return None
+    return {
+        "up_ratio": round((up_total / total) * 100.0, 1),
+        "up_count": up_total,
+        "down_count": down_total,
+        "flat_count": flat_total,
+        "total_count": total,
+    }
 
 
 def _fetch_em_kline(client: HttpClient, secid: str, limit: int = 380) -> list[dict[str, Any]]:
@@ -54,23 +134,26 @@ def _fetch_em_kline(client: HttpClient, secid: str, limit: int = 380) -> list[di
 
 
 def _build_equal_weight_from_klines(
-    kline_map: dict[str, list[dict[str, Any]]], base_value: float = 100.0
-) -> list[tuple[str, float]]:
+    kline_map: dict[str, list[dict[str, Any]]],
+    base_value: float = 100.0,
+    anchor_date: str = DEFAULT_BASKET_ANCHOR_DATE,
+) -> tuple[list[tuple[str, float]], str | None]:
+    """Build equal-weight index anchored to the first common date >= anchor_date to avoid rolling drift."""
     series = [{r["date"]: r["close"] for r in rows} for rows in kline_map.values() if len(rows) >= 20]
     if not series:
-        return []
+        return [], None
     common = sorted(set.intersection(*(set(s.keys()) for s in series)))
     if not common:
-        return []
-    base_date = common[0]
+        return [], None
+    base_date = next((dt for dt in common if dt >= anchor_date), common[0])
     bases = [s[base_date] for s in series]
     if any(b <= 0 for b in bases):
-        return []
+        return [], None
     out: list[tuple[str, float]] = []
     for dt in common:
         avg_rel = sum(s[dt] / b for s, b in zip(series, bases)) / len(series)
         out.append((dt, round(avg_rel * base_value, 2)))
-    return out
+    return out, base_date
 
 
 def compute_national_team_series(
@@ -136,7 +219,7 @@ def compute_national_team_series(
 
 
 def collect_eastmoney(client: HttpClient) -> CollectorResult:
-    """Fetch A-share indices, turnover, National Team ETFs, and China AI compute baskets."""
+    """Fetch A-share indices, turnover, breadth, CSI300 PE-TTM, National Team ETFs, and China AI compute baskets."""
     res = CollectorResult(source_group="eastmoney")
 
     index_map = {
@@ -164,7 +247,7 @@ def collect_eastmoney(client: HttpClient) -> CollectorResult:
         except Exception as exc:
             res.errors[code] = str(exc)
 
-    # CSI1000 & SZ Composite for style ratio and total market turnover
+    # CSI1000 & SZ Composite for style ratio and full Shanghai + Shenzhen turnover
     try:
         csi1000 = _fetch_em_kline(client, "1.000852")
         csi300_rows = fetched_indices.get("csi300", [])
@@ -184,25 +267,94 @@ def collect_eastmoney(client: HttpClient) -> CollectorResult:
     except Exception as exc:
         res.errors["csi1000_csi300_ratio"] = str(exc)
 
+    # Full Shanghai + Shenzhen turnover: SSE Composite (1.000001) + SZSE Composite (0.399106, fallback 0.399001)
     try:
-        sz_rows = _fetch_em_kline(client, "0.399001")
+        sz_secid = "0.399106"
+        sz_rows = _fetch_em_kline(client, sz_secid)
+        if not sz_rows:
+            sz_secid = "0.399001"
+            sz_rows = _fetch_em_kline(client, sz_secid)
         sh_rows = fetched_indices.get("sh_index", [])
         if sz_rows and sh_rows:
             sz_amt = {r["date"]: r["amount"] for r in sz_rows}
             for r in sh_rows:
                 if r["date"] in sz_amt:
-                    total_trillion = (r["amount"] + sz_amt[r["date"]]) / 1e12
+                    sh_t = r["amount"] / 1e12
+                    sz_t = sz_amt[r["date"]] / 1e12
+                    total_trillion = sh_t + sz_t
                     res.records.append(
                         {
                             "indicator_code": "ashare_turnover",
                             "obs_date": r["date"],
                             "value": round(total_trillion, 3),
                             "source_status": "live",
+                            "extra": {
+                                "sh_trillion": round(sh_t, 3),
+                                "sz_trillion": round(sz_t, 3),
+                                "sz_secid": sz_secid,
+                            },
                         }
                     )
             res.live_indicators.append("ashare_turnover")
     except Exception as exc:
         res.errors["ashare_turnover"] = str(exc)
+
+    # A-share market breadth (up / total ratio) via Eastmoney ulist.np
+    try:
+        breadth_payload = client.get_json(EM_MARKET_BREADTH_URL)
+        breadth = parse_market_breadth_payload(breadth_payload)
+        if breadth:
+            sh_rows = fetched_indices.get("sh_index", [])
+            obs_date = (
+                sh_rows[-1]["date"]
+                if sh_rows
+                else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            )
+            res.records.append(
+                {
+                    "indicator_code": "ashare_up_ratio",
+                    "obs_date": obs_date,
+                    "value": breadth["up_ratio"],
+                    "source_status": "live",
+                    "extra": {
+                        "up_count": breadth["up_count"],
+                        "down_count": breadth["down_count"],
+                        "flat_count": breadth["flat_count"],
+                        "total_count": breadth["total_count"],
+                    },
+                }
+            )
+            res.live_indicators.append("ashare_up_ratio")
+    except Exception as exc:
+        res.errors["ashare_up_ratio"] = str(exc)
+
+    # CSI 300 PE-TTM full history via CSIndex official index-perf endpoint
+    try:
+        end_dt = datetime.now(timezone.utc)
+        start_dt = end_dt - timedelta(days=560)
+        pe_url = CSINDEX_PERF_URL.format(
+            index_code="000300",
+            start_date=start_dt.strftime("%Y%m%d"),
+            end_date=end_dt.strftime("%Y%m%d"),
+        )
+        pe_payload = client.get_json(
+            pe_url,
+            headers={"Referer": "https://www.csindex.com.cn/"},
+        )
+        pe_points = parse_csindex_pe_payload(pe_payload)
+        if pe_points:
+            for dt, val in pe_points:
+                res.records.append(
+                    {
+                        "indicator_code": "csi300_pe_ttm",
+                        "obs_date": dt,
+                        "value": val,
+                        "source_status": "live",
+                    }
+                )
+            res.live_indicators.append("csi300_pe_ttm")
+    except Exception as exc:
+        res.errors["csi300_pe_ttm"] = str(exc)
 
     # National Team 7 broad-based ETFs composite signal
     etf_klines: dict[str, list[dict[str, Any]]] = {}
@@ -219,44 +371,46 @@ def collect_eastmoney(client: HttpClient) -> CollectorResult:
             res.records.extend(nt_records)
             res.live_indicators.append("ashare_national_team_signal")
 
-    # A-share CPO / Optical Module basket
+    # A-share CPO / Optical Module basket (fixed base date = 100)
     cpo_klines: dict[str, list[dict[str, Any]]] = {}
     for secid in CPO_BASKET_STOCKS:
         try:
-            cpo_klines[secid] = _fetch_em_kline(client, secid, limit=300)
+            cpo_klines[secid] = _fetch_em_kline(client, secid, limit=480)
         except Exception as exc:
             res.errors[f"cpo:{secid}"] = str(exc)
-    cpo_idx = _build_equal_weight_from_klines(cpo_klines)
+    cpo_idx, cpo_base = _build_equal_weight_from_klines(cpo_klines)
     if cpo_idx:
-        for dt, val in cpo_idx:
-            res.records.append(
-                {
-                    "indicator_code": "ai_cpo_basket_cn",
-                    "obs_date": dt,
-                    "value": val,
-                    "source_status": "live",
-                }
-            )
+        for i, (dt, val) in enumerate(cpo_idx):
+            rec: dict[str, Any] = {
+                "indicator_code": "ai_cpo_basket_cn",
+                "obs_date": dt,
+                "value": val,
+                "source_status": "live",
+            }
+            if cpo_base and i == len(cpo_idx) - 1:
+                rec["extra"] = {"base_date": cpo_base}
+            res.records.append(rec)
         res.live_indicators.append("ai_cpo_basket_cn")
 
-    # A-share Domestic Compute basket
+    # A-share Domestic Compute basket (fixed base date = 100)
     dom_klines: dict[str, list[dict[str, Any]]] = {}
     for secid in DOMESTIC_AI_STOCKS:
         try:
-            dom_klines[secid] = _fetch_em_kline(client, secid, limit=300)
+            dom_klines[secid] = _fetch_em_kline(client, secid, limit=480)
         except Exception as exc:
             res.errors[f"dom_ai:{secid}"] = str(exc)
-    dom_idx = _build_equal_weight_from_klines(dom_klines)
+    dom_idx, dom_base = _build_equal_weight_from_klines(dom_klines)
     if dom_idx:
-        for dt, val in dom_idx:
-            res.records.append(
-                {
-                    "indicator_code": "ai_domestic_compute_cn",
-                    "obs_date": dt,
-                    "value": val,
-                    "source_status": "live",
-                }
-            )
+        for i, (dt, val) in enumerate(dom_idx):
+            rec = {
+                "indicator_code": "ai_domestic_compute_cn",
+                "obs_date": dt,
+                "value": val,
+                "source_status": "live",
+            }
+            if dom_base and i == len(dom_idx) - 1:
+                rec["extra"] = {"base_date": dom_base}
+            res.records.append(rec)
         res.live_indicators.append("ai_domestic_compute_cn")
 
     # Eastmoney Datacenter public JSON for China macro, CN 10Y bond yield, and A-share margin balance

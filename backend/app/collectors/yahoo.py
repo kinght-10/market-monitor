@@ -8,18 +8,21 @@ from urllib.parse import quote
 from .base import CollectorResult, HttpClient
 
 YAHOO_CHART_URLS = (
-    "https://query2.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d",
-    "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d",
+    "https://query2.finance.yahoo.com/v8/finance/chart/{symbol}?range=5y&interval=1d",
+    "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=5y&interval=1d",
 )
 
 EM_GLOBAL_KLINE_URL = (
     "https://push2his.eastmoney.com/api/qt/stock/kline/get"
     "?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
     "&fields2=f51,f52,f53,f54,f55,f56,f57,f59"
-    "&klt=101&fqt=1&end=20500101&lmt=420"
+    "&klt=101&fqt=1&end=20500101&lmt=520"
 )
 
 STOOQ_CSV_URL = "https://stooq.com/q/d/l/?s={sym}&i=d"
+
+HISTORY_MIN_DATE = "2024-06-01"
+DEFAULT_BASKET_ANCHOR_DATE = "2025-06-02"
 
 # Free zero-rate-limit Eastmoney & Stooq fallbacks when Yahoo rate-limits cloud runner IPs (HTTP 429)
 EM_FALLBACK_SECIDS: dict[str, list[str]] = {
@@ -68,6 +71,8 @@ def _fetch_em_global_closes(client: HttpClient, secid: str) -> dict[str, float]:
         parts = line.split(",")
         if len(parts) < 3:
             continue
+        if parts[0] < HISTORY_MIN_DATE:
+            continue
         try:
             val = float(parts[2])
             if val > 0:
@@ -86,7 +91,7 @@ def _fetch_stooq_closes(client: HttpClient, sym: str) -> dict[str, float]:
         if len(parts) < 5:
             continue
         dt, close = parts[0].strip(), parts[4].strip()
-        if dt < "2024-06-01":
+        if dt < HISTORY_MIN_DATE:
             continue
         try:
             val = float(close)
@@ -116,6 +121,8 @@ def _fetch_yahoo_only(client: HttpClient, symbol: str) -> dict[str, float]:
                 if close is None:
                     continue
                 dt = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                if dt < HISTORY_MIN_DATE:
+                    continue
                 out[dt] = float(close)
             if out:
                 return out
@@ -159,23 +166,52 @@ def _fetch_global_closes(client: HttpClient, symbol: str) -> dict[str, float]:
 
 
 def _build_equal_weight_index(
-    series_list: list[dict[str, float]], base_value: float = 100.0
-) -> list[tuple[str, float]]:
+    series_list: list[dict[str, float]],
+    base_value: float = 100.0,
+    anchor_date: str = DEFAULT_BASKET_ANCHOR_DATE,
+) -> tuple[list[tuple[str, float]], str | None]:
+    """Build equal-weight index anchored to the first common date >= anchor_date to avoid rolling drift."""
     valid = [s for s in series_list if len(s) >= 20]
     if not valid:
-        return []
+        return [], None
     common_dates = sorted(set.intersection(*(set(s.keys()) for s in valid)))
     if not common_dates:
-        return []
-    base_date = common_dates[0]
+        return [], None
+    base_date = next((dt for dt in common_dates if dt >= anchor_date), common_dates[0])
     bases = [s[base_date] for s in valid]
     if any(b <= 0 for b in bases):
-        return []
+        return [], None
     out: list[tuple[str, float]] = []
     for dt in common_dates:
         avg_rel = sum(s[dt] / b for s, b in zip(valid, bases)) / len(valid)
         out.append((dt, round(avg_rel * base_value, 2)))
-    return out
+    return out, base_date
+
+
+def collect_yahoo_us10y_fallback(client: HttpClient) -> CollectorResult:
+    """Fallback US 10Y Treasury Yield via Yahoo Finance ^TNX when FRED DGS10 fails."""
+    res = CollectorResult(source_group="yahoo_fallback")
+    try:
+        closes = _fetch_yahoo_only(client, "^TNX")
+        if closes:
+            for dt, raw_val in sorted(closes.items()):
+                # Yahoo ^TNX quotes yield * 10 (e.g., 42.5 -> 4.25%)
+                val = raw_val / 10.0 if raw_val > 20.0 else raw_val
+                if 0.0 < val < 20.0:
+                    res.records.append(
+                        {
+                            "indicator_code": "us_10y_yield",
+                            "obs_date": dt,
+                            "value": round(val, 4),
+                            "source_status": "live",
+                            "extra": {"fallback_source": "Yahoo ^TNX"},
+                        }
+                    )
+            if res.records:
+                res.live_indicators.append("us_10y_yield")
+    except Exception as exc:
+        res.errors["us_10y_yield"] = str(exc)
+    return res
 
 
 def collect_yahoo(client: HttpClient) -> CollectorResult:
@@ -266,34 +302,36 @@ def collect_yahoo(client: HttpClient) -> CollectorResult:
                 )
             res.live_indicators.append("kbw_spx_rel_1m")
 
-    # Private credit BDC basket
+    # Private credit BDC basket (fixed base date = 100)
     bdc_series = [fetched_raw[s] for s in ("BIZD", "ARCC", "OBDC") if s in fetched_raw]
-    bdc_idx = _build_equal_weight_index(bdc_series, base_value=100.0)
+    bdc_idx, bdc_base = _build_equal_weight_index(bdc_series, base_value=100.0)
     if bdc_idx:
-        for dt, val in bdc_idx:
-            res.records.append(
-                {
-                    "indicator_code": "private_credit_bdc",
-                    "obs_date": dt,
-                    "value": val,
-                    "source_status": "live",
-                }
-            )
+        for i, (dt, val) in enumerate(bdc_idx):
+            rec = {
+                "indicator_code": "private_credit_bdc",
+                "obs_date": dt,
+                "value": val,
+                "source_status": "live",
+            }
+            if bdc_base and i == len(bdc_idx) - 1:
+                rec["extra"] = {"base_date": bdc_base}
+            res.records.append(rec)
         res.live_indicators.append("private_credit_bdc")
 
-    # US AI Infra equal-weight basket (NVDA / TSM / AVGO / VRT)
+    # US AI Infra equal-weight basket (NVDA / TSM / AVGO / VRT, fixed base date = 100)
     ai_series = [fetched_raw[s] for s in ("NVDA", "TSM", "AVGO", "VRT") if s in fetched_raw]
-    ai_idx = _build_equal_weight_index(ai_series, base_value=100.0)
+    ai_idx, ai_base = _build_equal_weight_index(ai_series, base_value=100.0)
     if ai_idx:
-        for dt, val in ai_idx:
-            res.records.append(
-                {
-                    "indicator_code": "ai_infra_basket_us",
-                    "obs_date": dt,
-                    "value": val,
-                    "source_status": "live",
-                }
-            )
+        for i, (dt, val) in enumerate(ai_idx):
+            rec = {
+                "indicator_code": "ai_infra_basket_us",
+                "obs_date": dt,
+                "value": val,
+                "source_status": "live",
+            }
+            if ai_base and i == len(ai_idx) - 1:
+                rec["extra"] = {"base_date": ai_base}
+            res.records.append(rec)
         res.live_indicators.append("ai_infra_basket_us")
 
     return res
