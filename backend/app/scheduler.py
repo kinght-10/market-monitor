@@ -171,17 +171,16 @@ class RefreshOrchestrator:
         save_snapshot_history(self.db.get_all_series_map(), self.snapshot_archive_path)
         snapshots = build_indicator_snapshots(self.db)
         if allow_live:
-            snap_by_code = {s["code"]: s for s in snapshots}
             if (
                 "cn_10y_yield" in live_codes
                 and "csi300_pe_ttm" in live_codes
-                and (snap_by_code.get("ashare_erp") or {}).get("source_status") == "live"
+                and (snapshots.get("ashare_erp") or {}).get("source_status") == "live"
             ):
                 live_codes.add("ashare_erp")
             if (
                 "cn_10y_yield" in live_codes
                 and "us_10y_yield" in live_codes
-                and (snap_by_code.get("cn_us_10y_spread") or {}).get("source_status") == "live"
+                and (snapshots.get("cn_us_10y_spread") or {}).get("source_status") == "live"
             ):
                 live_codes.add("cn_us_10y_spread")
 

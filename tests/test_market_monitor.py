@@ -460,6 +460,73 @@ class MarketMonitorTests(unittest.TestCase):
         self.assertGreaterEqual(len(kbw_recs), 5)
         self.assertEqual(kbw_recs[-1]["extra"]["bank_proxy"], "KBWB")
 
+    def test_scheduler_live_path_with_fallbacks_and_derived_live(self) -> None:
+        from unittest.mock import patch
+
+        from backend.app.collectors.base import CollectorResult
+
+        orchestrator = self.app.state.orchestrator
+
+        def _fake_fred(_client):
+            return CollectorResult(
+                source_group="fred",
+                errors={"us_10y_yield": "timeout", "us_10y_2y_spread": "timeout", "us_cpi_yoy": "timeout"},
+            )
+
+        def _fake_yahoo(_client):
+            return CollectorResult(
+                source_group="yahoo",
+                records=[{"indicator_code": "vix", "obs_date": "2026-12-24", "value": 18.5, "source_status": "live"}],
+                live_indicators=["vix"],
+            )
+
+        def _fake_em(_client):
+            return CollectorResult(
+                source_group="eastmoney",
+                records=[
+                    {"indicator_code": "cn_10y_yield", "obs_date": "2026-12-24", "value": 1.72, "source_status": "live"},
+                    {"indicator_code": "csi300_pe_ttm", "obs_date": "2026-12-24", "value": 12.5, "source_status": "live"},
+                ],
+                live_indicators=["cn_10y_yield", "csi300_pe_ttm"],
+            )
+
+        def _fake_em_bonds(_client, _missing):
+            return CollectorResult(
+                source_group="eastmoney_us_bonds_fallback",
+                records=[
+                    {"indicator_code": "us_10y_yield", "obs_date": "2026-12-24", "value": 4.45, "source_status": "live"},
+                    {"indicator_code": "us_10y_2y_spread", "obs_date": "2026-12-24", "value": 35.0, "source_status": "live"},
+                ],
+                live_indicators=["us_10y_yield", "us_10y_2y_spread"],
+            )
+
+        def _fake_em_macro(_client, _missing):
+            return CollectorResult(
+                source_group="eastmoney_us_macro_fallback",
+                records=[
+                    {"indicator_code": "us_cpi_yoy", "obs_date": "2026-11-01", "value": 2.7, "source_status": "live"},
+                ],
+                live_indicators=["us_cpi_yoy"],
+            )
+
+        with (
+            patch("backend.app.scheduler.collect_fred", side_effect=_fake_fred),
+            patch("backend.app.scheduler.collect_yahoo", side_effect=_fake_yahoo),
+            patch("backend.app.scheduler.collect_eastmoney", side_effect=_fake_em),
+            patch("backend.app.scheduler.collect_eastmoney_us_bonds_fallback", side_effect=_fake_em_bonds),
+            patch("backend.app.scheduler.collect_eastmoney_us_macro_fallback", side_effect=_fake_em_macro),
+            patch("backend.app.scheduler.collect_ai_compute", return_value=CollectorResult(source_group="ai_compute")),
+        ):
+            outcome = orchestrator._run_collection_sync(scope="all", allow_live=True)
+
+        live_set = set(outcome["details"]["live_indicators"])
+        self.assertIn("us_10y_yield", live_set)
+        self.assertIn("us_10y_2y_spread", live_set)
+        self.assertIn("us_cpi_yoy", live_set)
+        self.assertIn("ashare_erp", live_set)
+        self.assertIn("cn_us_10y_spread", live_set)
+        self.assertNotIn("fred", outcome["details"]["error_groups"])
+
     def test_indicators_history_and_filtering(self) -> None:
         res_all = self._get("/api/indicators")
         self.assertEqual(res_all.status, 200)
