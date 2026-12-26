@@ -25,6 +25,7 @@ class Settings:
     enable_live_fetch: bool
     http_timeout_seconds: float
     enable_scheduler: bool
+    analysis_path: Path = BASE_DIR / "config" / "ai_analysis.json"
 
 
 def load_settings() -> Settings:
@@ -35,6 +36,12 @@ def load_settings() -> Settings:
         os.getenv(
             "FUNDAMENTALS_PATH",
             str(BASE_DIR / "config" / "ai_fundamentals.json"),
+        )
+    )
+    analysis_path = Path(
+        os.getenv(
+            "ANALYSIS_PATH",
+            str(BASE_DIR / "config" / "ai_analysis.json"),
         )
     )
     frontend_dir = Path(os.getenv("FRONTEND_DIR", str(BASE_DIR / "frontend")))
@@ -51,6 +58,7 @@ def load_settings() -> Settings:
         enable_live_fetch=_parse_bool(os.getenv("ENABLE_LIVE_FETCH"), True),
         http_timeout_seconds=float(os.getenv("HTTP_TIMEOUT_SECONDS", "6.0")),
         enable_scheduler=_parse_bool(os.getenv("ENABLE_SCHEDULER"), True),
+        analysis_path=analysis_path,
     )
 
 

@@ -190,13 +190,21 @@ function renderExecutiveConclusion() {
     `;
   }).join("");
 
+  const meta = exec.analysis_meta || {};
+  const isAi = meta.mode === "antigravity_ai";
+  const aiDate = meta.as_of_date ? ` · ${meta.as_of_date}` : "";
+  const eyebrowHtml = isAi
+    ? `<span class="conclusion-eyebrow-group"><span class="conclusion-eyebrow">跨市场综合研判结论</span><span class="ai-analysis-badge">${meta.source_label || "Antigravity AI 深度研判"}${aiDate}</span></span>`
+    : `<span class="conclusion-eyebrow">跨市场综合研判结论（基于 44 项指标自动合成）</span>`;
+
   return `
     <section class="exec-conclusion" aria-label="跨市场综合研判结论">
       <div class="exec-conclusion-top">
-        <span class="conclusion-eyebrow">跨市场综合研判结论（基于 44 项指标自动合成）</span>
+        ${eyebrowHtml}
         <span class="status-pill status-${exec.status}"><span class="lamp-dot"></span>${exec.stance}</span>
       </div>
       <p class="exec-headline">${exec.headline}</p>
+      ${exec.crisis_note ? `<p class="exec-crisis-note">${exec.crisis_note}</p>` : ""}
       <div class="exec-grid">${cards}</div>
     </section>
   `;
@@ -208,10 +216,14 @@ function renderSectorConclusion(catId) {
   const bulletsHtml = (sec.bullets || [])
     .map((b) => `<li>${b}</li>`)
     .join("");
+  const aiPill =
+    sec.analysis_mode === "antigravity_ai"
+      ? `<span class="ai-analysis-badge ai-analysis-badge-sm">Antigravity AI${sec.as_of_date ? ` · ${sec.as_of_date}` : ""}</span>`
+      : "";
   return `
     <div class="sector-conclusion" data-conclusion-cat="${catId}">
       <div class="sector-conclusion-head">
-        <span class="conclusion-eyebrow">${sec.title}</span>
+        <span class="conclusion-eyebrow-group"><span class="conclusion-eyebrow">${sec.title}</span>${aiPill}</span>
         <span class="status-pill status-${sec.status}"><span class="lamp-dot"></span>${sec.badge}</span>
       </div>
       <p class="sector-headline">${sec.headline}</p>

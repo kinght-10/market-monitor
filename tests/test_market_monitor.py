@@ -527,6 +527,72 @@ class MarketMonitorTests(unittest.TestCase):
         self.assertIn("cn_us_10y_spread", live_set)
         self.assertNotIn("fred", outcome["details"]["error_groups"])
 
+    def test_ai_analysis_override_and_stale_fallback(self) -> None:
+        from datetime import datetime, timezone
+
+        from backend.app.collectors.composite import (
+            apply_ai_analysis_override,
+            build_executive_conclusion,
+            build_section_conclusions,
+        )
+
+        db: Database = self.app.state.db
+        snaps = build_indicator_snapshots(db)
+        crisis = build_crisis_monitor(snaps)
+        base_sec = build_section_conclusions(snaps, crisis)
+        base_exec = build_executive_conclusion(snaps, crisis, base_sec)
+
+        # 1. Valid fresh Antigravity AI analysis overrides conclusions cleanly
+        fresh_path = Path(self.tmp.name) / "ai_analysis_fresh.json"
+        fresh_path.write_text(
+            json.dumps(
+                {
+                    "generated_at": "2026-12-26T08:00:00+00:00",
+                    "as_of_date": "2026-12-26",
+                    "valid_days": 14,
+                    "source_label": "Antigravity AI 深度研判",
+                    "executive_conclusion": {
+                        "stance": "自定义AI立场",
+                        "status": "warning",
+                        "headline": "由 Antigravity 生成的跨市场深度主线结论。",
+                        "crisis_note": "自定义危机推演摘要。",
+                    },
+                    "section_conclusions": {
+                        "macro": {
+                            "badge": "AI 宏观标签",
+                            "status": "warning",
+                            "headline": "AI 宏观主线结论",
+                            "bullets": ["要点1", "要点2", "要点3"],
+                            "watchpoint": "AI 重点观察",
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        now = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+        ov_sec, ov_exec = apply_ai_analysis_override(base_sec, base_exec, fresh_path, as_of_now=now)
+        self.assertEqual(ov_exec["analysis_meta"]["mode"], "antigravity_ai")
+        self.assertEqual(ov_exec["stance"], "自定义AI立场")
+        self.assertEqual(ov_sec["macro"]["analysis_mode"], "antigravity_ai")
+        self.assertEqual(ov_sec["macro"]["badge"], "AI 宏观标签")
+        self.assertEqual(ov_sec["ashare"]["analysis_mode"], "rule_engine")
+
+        # 2. Stale file (> valid_days) automatically falls back to rule engine
+        later = datetime(2027, 1, 20, 0, 0, tzinfo=timezone.utc)
+        fb_sec, fb_exec = apply_ai_analysis_override(base_sec, base_exec, fresh_path, as_of_now=later)
+        self.assertEqual(fb_exec["analysis_meta"]["mode"], "rule_engine")
+        self.assertEqual(fb_exec["stance"], base_exec["stance"])
+        self.assertEqual(fb_sec["macro"]["badge"], base_sec["macro"]["badge"])
+
+        # 3. Malformed JSON falls back safely without raising
+        broken_path = Path(self.tmp.name) / "broken.json"
+        broken_path.write_text("{not valid json", encoding="utf-8")
+        br_sec, br_exec = apply_ai_analysis_override(base_sec, base_exec, broken_path, as_of_now=now)
+        self.assertEqual(br_exec["analysis_meta"]["mode"], "rule_engine")
+        self.assertEqual(br_sec["macro"]["headline"], base_sec["macro"]["headline"])
+
     def test_indicators_history_and_filtering(self) -> None:
         res_all = self._get("/api/indicators")
         self.assertEqual(res_all.status, 200)

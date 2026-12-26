@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.app.collectors.composite import (
+    apply_ai_analysis_override,
     build_barometers,
     build_category_summaries,
     build_crisis_monitor,
@@ -64,6 +65,9 @@ def build_static_site(
     section_conclusions = build_section_conclusions(snapshots, crisis)
     executive_conclusion = build_executive_conclusion(
         snapshots, crisis, section_conclusions
+    )
+    section_conclusions, executive_conclusion = apply_ai_analysis_override(
+        section_conclusions, executive_conclusion, settings.analysis_path
     )
     alerts = db.get_alerts()
     runs = db.get_fetch_runs(limit=25)

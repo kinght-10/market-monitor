@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .collectors.composite import (
+    apply_ai_analysis_override,
     build_barometers,
     build_category_summaries,
     build_crisis_monitor,
@@ -81,6 +82,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         section_conclusions = build_section_conclusions(snapshots, crisis)
         executive_conclusion = build_executive_conclusion(
             snapshots, crisis, section_conclusions
+        )
+        section_conclusions, executive_conclusion = apply_ai_analysis_override(
+            section_conclusions, executive_conclusion, cfg.analysis_path
         )
         alerts = db.get_alerts()
         runs = db.get_fetch_runs(limit=5)
@@ -201,6 +205,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         section_conclusions = build_section_conclusions(snapshots, crisis)
         executive_conclusion = build_executive_conclusion(
             snapshots, crisis, section_conclusions
+        )
+        section_conclusions, executive_conclusion = apply_ai_analysis_override(
+            section_conclusions, executive_conclusion, cfg.analysis_path
         )
         alerts = db.get_alerts()
         runs = db.get_fetch_runs(limit=5)

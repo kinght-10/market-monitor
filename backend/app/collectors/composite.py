@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from ..db import Database
@@ -880,4 +881,146 @@ def build_executive_conclusion(
         "highlights": highlights,
         "crisis_note": f"危机推演结论：{crisis['scenario_title']}（情景概率 A {crisis['scenario_probs']['A']}% / B {crisis['scenario_probs']['B']}% / C {crisis['scenario_probs']['C']}%）。",
     }
+
+
+def apply_ai_analysis_override(
+    section_conclusions: dict[str, dict[str, Any]],
+    executive_conclusion: dict[str, Any],
+    analysis_path: Path | None,
+    *,
+    as_of_now: datetime | None = None,
+    default_max_age_days: int = 14,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Overlay Antigravity-authored AI analysis from config/ai_analysis.json when valid and fresh.
+
+    Falls back silently to the rule-based Python conclusions if the file is missing, malformed,
+    or older than `valid_days` (default 14 days).
+    """
+    import json
+
+    merged_sections: dict[str, dict[str, Any]] = {
+        k: {**v, "bullets": list(v.get("bullets") or []), "analysis_mode": "rule_engine"}
+        for k, v in section_conclusions.items()
+    }
+    merged_exec: dict[str, Any] = {
+        **executive_conclusion,
+        "highlights": list(executive_conclusion.get("highlights") or []),
+        "analysis_meta": {
+            "mode": "rule_engine",
+            "source_label": "规则引擎自动合成",
+            "generated_at": None,
+            "as_of_date": None,
+        },
+    }
+
+    if not analysis_path or not analysis_path.exists():
+        return merged_sections, merged_exec
+
+    try:
+        payload = json.loads(analysis_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return merged_sections, merged_exec
+    except Exception:
+        return merged_sections, merged_exec
+
+    now_utc = as_of_now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+    valid_days = default_max_age_days
+    try:
+        raw_vd = payload.get("valid_days")
+        if raw_vd is not None:
+            valid_days = max(1, int(raw_vd))
+    except (TypeError, ValueError):
+        valid_days = default_max_age_days
+
+    raw_ts = str(payload.get("generated_at") or payload.get("as_of_date") or "").strip()
+    if not raw_ts:
+        return merged_sections, merged_exec
+
+    parsed_dt: datetime | None = None
+    try:
+        iso_str = raw_ts.replace("Z", "+00:00")
+        if len(iso_str) == 10:
+            parsed_dt = datetime.strptime(iso_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        else:
+            parsed_dt = datetime.fromisoformat(iso_str)
+            if parsed_dt.tzinfo is None:
+                parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return merged_sections, merged_exec
+
+    age_days = (now_utc - parsed_dt).total_seconds() / 86400.0
+    if age_days > valid_days:
+        return merged_sections, merged_exec
+
+    valid_statuses = {"normal", "warning", "critical"}
+    as_of_date = str(payload.get("as_of_date") or raw_ts[:10]).strip()
+    source_label = str(payload.get("source_label") or "Antigravity AI 深度研判").strip()
+
+    applied_any = False
+
+    ai_sections = payload.get("section_conclusions")
+    if isinstance(ai_sections, dict):
+        for cat_id, base_sec in merged_sections.items():
+            ov = ai_sections.get(cat_id)
+            if not isinstance(ov, dict):
+                continue
+            sec_applied = False
+            if isinstance(ov.get("badge"), str) and ov["badge"].strip():
+                base_sec["badge"] = ov["badge"].strip()
+                sec_applied = True
+            if ov.get("status") in valid_statuses:
+                base_sec["status"] = ov["status"]
+                sec_applied = True
+            if isinstance(ov.get("headline"), str) and ov["headline"].strip():
+                base_sec["headline"] = ov["headline"].strip()
+                sec_applied = True
+            raw_bullets = ov.get("bullets")
+            if isinstance(raw_bullets, list):
+                clean_bullets = [str(b).strip() for b in raw_bullets if str(b).strip()]
+                if clean_bullets:
+                    base_sec["bullets"] = clean_bullets
+                    sec_applied = True
+            if isinstance(ov.get("watchpoint"), str) and ov["watchpoint"].strip():
+                base_sec["watchpoint"] = ov["watchpoint"].strip()
+                sec_applied = True
+            if sec_applied:
+                base_sec["analysis_mode"] = "antigravity_ai"
+                base_sec["as_of_date"] = as_of_date
+                applied_any = True
+
+    ai_exec = payload.get("executive_conclusion")
+    if isinstance(ai_exec, dict):
+        if isinstance(ai_exec.get("stance"), str) and ai_exec["stance"].strip():
+            merged_exec["stance"] = ai_exec["stance"].strip()
+            applied_any = True
+        if ai_exec.get("status") in valid_statuses:
+            merged_exec["status"] = ai_exec["status"]
+            applied_any = True
+        if isinstance(ai_exec.get("headline"), str) and ai_exec["headline"].strip():
+            merged_exec["headline"] = ai_exec["headline"].strip()
+            applied_any = True
+        if isinstance(ai_exec.get("crisis_note"), str) and ai_exec["crisis_note"].strip():
+            merged_exec["crisis_note"] = ai_exec["crisis_note"].strip()
+            applied_any = True
+        raw_hl = ai_exec.get("highlights")
+        if isinstance(raw_hl, list):
+            clean_hl = [str(h).strip() for h in raw_hl if str(h).strip()]
+            if clean_hl:
+                merged_exec["highlights"] = clean_hl
+                applied_any = True
+
+    if applied_any:
+        merged_exec["analysis_meta"] = {
+            "mode": "antigravity_ai",
+            "source_label": source_label,
+            "generated_at": payload.get("generated_at") or raw_ts,
+            "as_of_date": as_of_date,
+            "valid_days": valid_days,
+        }
+
+    return merged_sections, merged_exec
+
 

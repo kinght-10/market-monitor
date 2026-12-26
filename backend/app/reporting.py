@@ -117,10 +117,15 @@ def build_markdown_report(
     ]
 
     if executive_conclusion:
+        meta = executive_conclusion.get("analysis_meta") or {}
+        engine_label = meta.get("source_label") or "规则引擎自动合成"
+        as_of = meta.get("as_of_date")
+        engine_line = f"{engine_label}（基准日 `{as_of}`）" if as_of else engine_label
         lines.extend(
             [
                 "## 核心总览结论",
                 "",
+                f"- **研判引擎**：{engine_line}",
                 f"- **综合研判**：{LAMP_EMOJI.get(executive_conclusion.get('status', 'normal'), '')} **{executive_conclusion.get('stance', '')}**",
                 f"- **主线总结**：{executive_conclusion.get('headline', '')}",
                 f"- **{executive_conclusion.get('crisis_note', '')}**",
